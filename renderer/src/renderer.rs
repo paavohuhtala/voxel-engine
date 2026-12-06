@@ -50,9 +50,9 @@ impl Renderer {
         let config = config_manager.get().read().unwrap().clone();
 
         let size = window.inner_size();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             flags: InstanceFlags::DEBUG | InstanceFlags::VALIDATION,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let window_clone = window.clone();
         let surface = instance.create_surface(window_clone)?;
@@ -61,6 +61,7 @@ impl Renderer {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await?;
 
@@ -83,7 +84,7 @@ impl Renderer {
                 required_limits: wgpu::Limits {
                     max_binding_array_elements_per_shader_stage: u16::MAX as u32,
                     max_buffer_size: FACE_BUFFER_SIZE_BYTES,
-                    max_storage_buffer_binding_size: FACE_BUFFER_SIZE_BYTES as u32,
+                    max_storage_buffer_binding_size: FACE_BUFFER_SIZE_BYTES,
                     ..Default::default()
                 },
                 memory_hints: Default::default(),
@@ -117,6 +118,7 @@ impl Renderer {
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width: size.width,
             height: size.height,
             present_mode,
@@ -205,16 +207,21 @@ impl Renderer {
         }
 
         let output = match self.surface.get_current_texture() {
-            Ok(output) => output,
-            Err(wgpu::SurfaceError::Lost) => {
+            wgpu::CurrentSurfaceTexture::Success(output)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(output) => output,
+            wgpu::CurrentSurfaceTexture::Lost => {
                 self.resize(Resolution {
                     width: self.surface_config.width,
                     height: self.surface_config.height,
                 });
                 return Ok(());
             }
-            Err(wgpu::SurfaceError::Outdated) => return Ok(()),
-            Err(error) => return Err(error.into()),
+            wgpu::CurrentSurfaceTexture::Outdated
+            | wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
+            wgpu::CurrentSurfaceTexture::Validation => {
+                anyhow::bail!("Validation error while acquiring surface texture")
+            }
         };
 
         let view = output
@@ -263,7 +270,7 @@ impl Renderer {
         }
 
         self.queue.submit([encoder.finish()]);
-        output.present();
+        self.queue.present(output);
         profiling::finish_frame!();
 
         Ok(())

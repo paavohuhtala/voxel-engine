@@ -92,9 +92,12 @@ impl EguiInstance {
             .egui_ctx()
             .tessellate(full_output.shapes, self.ctx().pixels_per_point());
 
-        for (id, image_delta) in &full_output.textures_delta.set {
-            self.renderer
-                .update_texture(&self.device, &self.queue, *id, image_delta);
+        let mut textures_delta = full_output.textures_delta;
+        for (id, image_deltas) in textures_delta.set.drain() {
+            for image_delta in &image_deltas {
+                self.renderer
+                    .update_texture(&self.device, &self.queue, id, image_delta);
+            }
         }
 
         self.renderer.update_buffers(
@@ -122,8 +125,8 @@ impl EguiInstance {
         self.renderer
             .render(&mut pass.forget_lifetime(), &tris, &screen_descriptor);
 
-        for x in &full_output.textures_delta.free {
-            self.renderer.free_texture(x);
+        for id in textures_delta.free.drain() {
+            self.renderer.free_texture(&id);
         }
 
         self.frame_started = false;

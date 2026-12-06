@@ -52,8 +52,8 @@ struct VertexOutput {
     @location(2) @interpolate(flat) texture_index: u32,
     @location(3) light_factor: f32,
     @location(4) ambient_occlusion: f32,
-    @location(5) face_id: u32,
-    @location(6) show_face_colors: u32,
+    @location(5) @interpolate(flat) face_id: u32,
+    @location(6) @interpolate(flat) show_face_colors: u32,
 }
 
 @vertex

@@ -355,7 +355,7 @@ fn create_reset_culling_pipeline(
 
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("World geometry clear command buffers pipeline layout"),
-        bind_group_layouts: &[culling_bind_group_layout],
+        bind_group_layouts: &[Some(culling_bind_group_layout)],
         ..Default::default()
     });
 
@@ -387,9 +387,9 @@ fn create_draw_command_pipeline(
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("World geometry command generation pipeline layout"),
         bind_group_layouts: &[
-            camera_bind_group_layout,
-            chunks_bind_group_layout,
-            culling_bind_group_layout,
+            Some(camera_bind_group_layout),
+            Some(chunks_bind_group_layout),
+            Some(culling_bind_group_layout),
         ],
         ..Default::default()
     });
@@ -419,9 +419,9 @@ fn create_draw_pipeline(
     let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("World geometry pipeline layout"),
         bind_group_layouts: &[
-            camera_bind_group_layout,
-            chunks_bind_group_layout,
-            textures_bind_group_layout,
+            Some(camera_bind_group_layout),
+            Some(chunks_bind_group_layout),
+            Some(textures_bind_group_layout),
         ],
         ..Default::default()
     });
@@ -456,8 +456,8 @@ fn create_draw_pipeline(
         },
         depth_stencil: Some(DepthStencilState {
             format: DepthTexture::DEPTH_FORMAT,
-            depth_write_enabled: true,
-            depth_compare: CompareFunction::GreaterEqual,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::GreaterEqual),
             stencil: Default::default(),
             bias: Default::default(),
         }),
