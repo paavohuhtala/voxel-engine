@@ -1,4 +1,2 @@
-[package]
-edition = "unstable_2025"
-
-root = "./engine/assets/shaders"
+edition = "2026_pre"
+root = "./renderer/assets/shaders"
