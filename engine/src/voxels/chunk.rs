@@ -295,6 +295,11 @@ impl ChunkHandle {
         self.state.load()
     }
 
+    /// Returns true if this handle was created from `chunk` (and not another chunk that was later created at the same position).
+    pub fn refers_to<T: IChunkRenderState>(&self, chunk: &Chunk<T>) -> bool {
+        Arc::ptr_eq(&self.state, &chunk.state)
+    }
+
     /// Attempts a single atomic state transition from `from` to `to`.
     /// Returns true only if the transition succeeded.
     pub fn try_transition(&self, from: ChunkState, to: ChunkState) -> bool {
@@ -342,6 +347,10 @@ pub trait IChunkRenderContext: Send + Clone {
     fn flush(&mut self) -> Self::FlushResult;
 }
 
+/// Per-chunk GPU state.
+///
+/// Dropping a render state may free GPU memory that still has pending buffer copies referencing it.
+/// Loader threads send render states to the main thread, which drops them after the copies are submitted and the chunk is no longer rendered.
 pub trait IChunkRenderState: Send + Sync + 'static {
     type Context: IChunkRenderContext;
     fn create_and_upload_mesh(context: &mut Self::Context, mesh_data: ChunkMeshData) -> Self;

@@ -31,16 +31,26 @@ use crate::{
     worldgen::WorldGenerator,
 };
 
+/// Events sent from the chunk loader to the main thread.
+///
+/// Loader threads must not drop render states, so they send them to the main thread in these events (see `IChunkRenderState`).
+/// Before dropping a render state, the receiver must submit the event's flush result and stop rendering the chunk.
 #[derive(Debug)]
 pub enum ChunkLoaderEvent<T: IChunkRenderState> {
     ChunkMeshesReady(
-        Vec<ChunkMeshUpdate>,
+        Vec<ChunkMeshUpdate<T>>,
         Option<<T::Context as IChunkRenderContext>::FlushResult>,
     ),
-    ChunksUnloaded(Vec<ChunkPos>),
+    ChunksUnloaded(Vec<UnloadedChunk<T>>),
     /// Fast-path for large teleports: the world was cleared and should be treated as rebuilt.
-    /// Renderers should drop any cached per-chunk state.
-    WorldReset,
+    /// Renderers should clear their per-chunk state, then drop the render states of the removed chunks.
+    WorldReset(Vec<T>),
+}
+
+#[derive(Debug)]
+pub struct UnloadedChunk<T> {
+    pub pos: ChunkPos,
+    pub render_state: Option<T>,
 }
 
 // Used by the main thread to communicate with the chunk loader thread
@@ -76,13 +86,17 @@ pub trait WorldAccess<T: IChunkRenderState>: Send + Sync {
         data: ChunkData,
         sender: &Sender<ChunkWorkerEvent>,
     ) -> bool;
-    fn insert_render_state(&self, pos: ChunkPos, render_state: T);
     /// Unloads and removes the given chunk positions from the world map.
-    /// Returns the positions that were actually removed.
-    fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<ChunkPos>;
-    fn unload_chunks_outside_distance(&self, center: ChunkPos, distance: u32) -> Vec<ChunkPos>;
+    /// Returns the chunks that were actually removed.
+    fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<UnloadedChunk<T>>;
+    fn unload_chunks_outside_distance(
+        &self,
+        center: ChunkPos,
+        distance: u32,
+    ) -> Vec<UnloadedChunk<T>>;
     /// Unloads all chunks and clears the world map. Intended for large teleports.
-    fn clear_all_chunks(&self);
+    /// Returns the render states of the removed chunks.
+    fn clear_all_chunks(&self) -> Vec<T>;
 }
 
 impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
@@ -177,24 +191,16 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         true
     }
 
-    fn insert_render_state(&self, pos: ChunkPos, render_state: T) {
-        if let Some(mut chunk) = self.get_mut(&pos) {
-            let state = chunk.state.load();
-            if state == ChunkState::Unloaded {
-                // Chunk is about to be unloaded, don't insert render state
-                return;
-            }
-            chunk.render_state = Some(render_state);
-        }
-    }
-
-    fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<ChunkPos> {
+    fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<UnloadedChunk<T>> {
         let mut removed = Vec::new();
 
         for pos in positions {
-            if let Some((pos, chunk)) = self.remove(pos) {
+            if let Some((pos, mut chunk)) = self.remove(pos) {
                 chunk.unload();
-                removed.push(pos);
+                removed.push(UnloadedChunk {
+                    pos,
+                    render_state: chunk.render_state.take(),
+                });
             }
         }
 
@@ -203,9 +209,9 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         }
 
         // Update neighbor states of remaining chunks
-        for removed_pos in &removed {
+        for removed_chunk in &removed {
             for face in Face::all().iter().copied() {
-                let neighbor_pos = removed_pos.get_neighbor(face);
+                let neighbor_pos = removed_chunk.pos.get_neighbor(face);
                 if let Some(neighbor) = self.get(&neighbor_pos) {
                     neighbor
                         .neighbor_state
@@ -217,7 +223,11 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         removed
     }
 
-    fn unload_chunks_outside_distance(&self, center: ChunkPos, distance: u32) -> Vec<ChunkPos> {
+    fn unload_chunks_outside_distance(
+        &self,
+        center: ChunkPos,
+        distance: u32,
+    ) -> Vec<UnloadedChunk<T>> {
         let mut removed = Vec::new();
 
         self.retain(|pos, chunk| {
@@ -225,7 +235,10 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
             let should_keep = dist <= distance;
             if !should_keep {
                 chunk.unload();
-                removed.push(*pos);
+                removed.push(UnloadedChunk {
+                    pos: *pos,
+                    render_state: chunk.render_state.take(),
+                });
             }
             should_keep
         });
@@ -235,9 +248,9 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         }
 
         // Update neighbor states of remaining chunks
-        for removed_pos in &removed {
+        for removed_chunk in &removed {
             for face in Face::all().iter().copied() {
-                let neighbor_pos = removed_pos.get_neighbor(face);
+                let neighbor_pos = removed_chunk.pos.get_neighbor(face);
                 if let Some(neighbor) = self.get(&neighbor_pos) {
                     neighbor
                         .neighbor_state
@@ -249,14 +262,17 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         removed
     }
 
-    fn clear_all_chunks(&self) {
+    fn clear_all_chunks(&self) -> Vec<T> {
         // Mark all chunks as unloaded first so any outstanding handles quickly stop doing work.
-        for entry in self.iter() {
+        let mut render_states = Vec::new();
+        for mut entry in self.iter_mut() {
             entry.value().unload();
+            render_states.extend(entry.value_mut().render_state.take());
         }
 
         // Then drop everything from the map. No neighbor updates needed.
         self.clear();
+        render_states
     }
 }
 
@@ -571,7 +587,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
         // Unload chunks that are now out of range.
         if no_overlap_teleport {
             let removed_jobs = self.job_queue.clear();
-            self.world_access.clear_all_chunks();
+            let removed_render_states = self.world_access.clear_all_chunks();
 
             log::info!(
                 "Large teleport detected ({}) chunks: cleared world and {} queued jobs",
@@ -580,7 +596,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
             );
 
             self.event_sender
-                .send(ChunkLoaderEvent::WorldReset)
+                .send(ChunkLoaderEvent::WorldReset(removed_render_states))
                 .unwrap();
         } else {
             let unloaded = if small_step {
@@ -737,9 +753,10 @@ impl ChunkLoaderJob {
 }
 
 #[derive(Debug)]
-pub struct ChunkMeshUpdate {
+pub struct ChunkMeshUpdate<T> {
     pub handle: ChunkHandle,
-    pub id: Option<u64>,
+    /// `None` if the chunk needs no mesh.
+    pub render_state: Option<T>,
 }
 
 struct ChunkLoaderWorker<T: IChunkRenderState> {
@@ -751,7 +768,7 @@ struct ChunkLoaderWorker<T: IChunkRenderState> {
     job_notifications: Receiver<()>,
     event_sender: Sender<ChunkWorkerEvent>,
     loader_event_sender: Sender<ChunkLoaderEvent<T>>,
-    pending_chunks: Vec<ChunkMeshUpdate>,
+    pending_chunks: Vec<ChunkMeshUpdate<T>>,
     last_flush: Instant,
 }
 
@@ -845,7 +862,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
                     .send(ChunkLoaderEvent::ChunkMeshesReady(
                         vec![ChunkMeshUpdate {
                             handle: chunk,
-                            id: None,
+                            render_state: None,
                         }],
                         None,
                     ))
@@ -856,16 +873,15 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
 
         let mesh_data = self.mesh_generator.generate_mesh(&input);
         let render_state = T::create_and_upload_mesh(&mut self.render_context, mesh_data);
-        let id = render_state.chunk_gpu_id();
 
-        if chunk.try_transition(ChunkState::Meshing, ChunkState::WaitingForRendererFlush) {
-            self.chunk_access
-                .insert_render_state(input.center_pos, render_state);
-            self.pending_chunks.push(ChunkMeshUpdate {
-                handle: chunk,
-                id: Some(id),
-            });
-        }
+        // We can set the state unconditionally, because either the chunk is still in `Meshing` or it has been unloaded.
+        // If it was unloaded, `set_state` will ignore it, which is fine.
+        // We still send the render state to the main thread for proper cleanup.
+        chunk.set_state(ChunkState::WaitingForRendererFlush);
+        self.pending_chunks.push(ChunkMeshUpdate {
+            handle: chunk,
+            render_state: Some(render_state),
+        });
     }
 
     fn flush_pending(&mut self) {

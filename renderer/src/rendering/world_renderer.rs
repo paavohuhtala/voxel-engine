@@ -1,7 +1,8 @@
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashMap},
-    sync::Arc,
+    sync::{Arc, OnceLock},
+    thread::ThreadId,
 };
 
 use anyhow::Context;
@@ -68,9 +69,23 @@ impl PartialOrd for DebugChunkCandidate {
     }
 }
 
+/// The thread that calls `WorldRenderer::sync_with_world`, which is the only thread allowed to drop chunk render states.
+static RENDER_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
 pub struct ChunkRenderState {
     pub mesh: ChunkMesh,
     pub gpu_chunk: GpuPoolHandle<GpuChunk>,
+}
+
+impl Drop for ChunkRenderState {
+    fn drop(&mut self) {
+        // Dropping frees GPU memory that pending copies may still write to (see `IChunkRenderState`).
+        debug_assert_eq!(
+            RENDER_THREAD.get(),
+            Some(&std::thread::current().id()),
+            "ChunkRenderState dropped outside the render thread"
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -320,6 +335,8 @@ impl WorldRenderer {
         size: Resolution,
         block_database: Arc<BlockDatabase>,
     ) -> Self {
+        let _ = RENDER_THREAD.set(std::thread::current().id());
+
         let render_camera = RenderCamera::new(device, queue, size);
 
         let buffers = WorldBuffers::new(device, queue, render_camera.uniform_buffer.clone());
@@ -390,52 +407,57 @@ impl WorldRenderer {
         }
     }
 
+    /// Applies chunk loader events. This is the only place where chunk render states are dropped (see `IChunkRenderState`).
     pub fn sync_with_world(&mut self, world: &RenderWorld) {
         for message in world.chunk_loader.event_receiver.try_iter() {
             match message {
                 ChunkLoaderEvent::ChunkMeshesReady(chunk_mesh_updates, flush_result) => {
+                    // Submit the copies before any render state in this event is dropped.
                     if let Some(result) = flush_result {
                         let (command_buffer, _staging_buffer) = result;
                         self.queue.submit(Some(command_buffer));
                     }
 
                     for update in chunk_mesh_updates {
-                        // Skip chunks that were unloaded while waiting for flush
-                        if update.handle.state() == ChunkState::Unloaded {
+                        let pos = update.handle.pos;
+                        let target_state = if update.render_state.is_some() {
+                            ChunkState::Ready
+                        } else {
+                            ChunkState::ReadyEmpty
+                        };
+
+                        // While we hold the map entry, the chunk can't be unloaded.
+                        // If the chunk is no longer in the map or was re-created, the render state is dropped.
+                        let Some(mut chunk) = world.chunks.get_mut(&pos) else {
+                            continue;
+                        };
+                        if !update.handle.refers_to(&chunk)
+                            || !update
+                                .handle
+                                .try_transition(ChunkState::WaitingForRendererFlush, target_state)
+                        {
                             continue;
                         }
 
-                        if let Some(mesh_id) = update.id {
-                            // Insert or replace the chunk's GPU ID
+                        if let Some(render_state) = update.render_state {
                             self.rendered_chunks
-                                .insert(update.handle.pos, mesh_id as u32);
-
-                            // Cache the chunk's mesh AABB for debug rendering.
-                            if let Some(chunk) = world.chunks.get(&update.handle.pos)
-                                && let Some(render_state) = chunk.render_state.as_ref()
-                            {
-                                self.rendered_chunk_aabbs
-                                    .insert(update.handle.pos, render_state.mesh.aabb);
-                            }
-
-                            update.handle.set_state(ChunkState::Ready);
-                        } else {
-                            // Empty chunk - remove from rendering if it was there
-                            self.rendered_chunks.remove(&update.handle.pos);
-                            self.rendered_chunk_aabbs.remove(&update.handle.pos);
-                            update.handle.set_state(ChunkState::ReadyEmpty);
+                                .insert(pos, render_state.chunk_gpu_id() as u32);
+                            self.rendered_chunk_aabbs
+                                .insert(pos, render_state.mesh.aabb);
+                            chunk.render_state = Some(render_state);
                         }
                     }
                 }
-                ChunkLoaderEvent::ChunksUnloaded(positions) => {
-                    for pos in positions {
-                        self.rendered_chunks.remove(&pos);
-                        self.rendered_chunk_aabbs.remove(&pos);
+                ChunkLoaderEvent::ChunksUnloaded(unloaded_chunks) => {
+                    for unloaded in unloaded_chunks {
+                        self.rendered_chunks.remove(&unloaded.pos);
+                        self.rendered_chunk_aabbs.remove(&unloaded.pos);
                     }
                 }
-                ChunkLoaderEvent::WorldReset => {
+                ChunkLoaderEvent::WorldReset(removed_render_states) => {
                     self.rendered_chunks.clear();
                     self.rendered_chunk_aabbs.clear();
+                    drop(removed_render_states);
                 }
             }
         }
