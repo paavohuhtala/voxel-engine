@@ -16,6 +16,16 @@ fn main() -> anyhow::Result<()> {
     log::info!("Starting game client...");
 
     let benchmark_options = BenchmarkOptions::from_args()?;
+    if benchmark_options.is_some() && std::env::var_os("VK_LOADER_LAYERS_DISABLE").is_none() {
+        // Implicit Vulkan layers (OBS capture hook, Steam and other overlays) are loaded into every
+        // Vulkan app and add cost to each present, so the benchmark disables them.
+        // NVIDIA's own driver layers stay enabled.
+        // SAFETY: No other threads have been started yet.
+        unsafe {
+            std::env::set_var("VK_LOADER_LAYERS_DISABLE", "~implicit~");
+            std::env::set_var("VK_LOADER_LAYERS_ALLOW", "VK_LAYER_NV_*");
+        }
+    }
 
     //let world = generate_torture_test_world();
     let context = init_engine()?;

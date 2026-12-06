@@ -2,6 +2,7 @@
 //!
 //! Drives the camera through a fixed sequence of phases, collects per-phase metrics and writes them as JSON.
 //! The world seed, window size and camera path are fixed, so results of two runs can be compared directly.
+//! Presentation is sometimes capped at the refresh rate in windowed mode, so compare CPU times rather than frame times.
 
 use std::{
     f32::consts::TAU,
@@ -47,6 +48,8 @@ const TIMELINE_INTERVAL: Duration = Duration::from_millis(250);
 const VISIBILITY_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 /// Visible chunks within this Chebyshev distance are also counted separately.
 const VISIBLE_NEAR_RADIUS: i32 = 8;
+/// A phase whose median surface wait exceeds this was throttled by presentation, so its frame times are capped.
+const THROTTLED_SURFACE_WAIT_MS: f32 = 1.0;
 
 /// Chunk states that mean work is queued or in progress.
 const IN_FLIGHT_STATES: [ChunkState; 6] = [
@@ -153,6 +156,8 @@ struct PhaseState {
     teleport_pending: bool,
     idle_since: Option<Instant>,
     frame_times_ms: Vec<f32>,
+    cpu_times_ms: Vec<f32>,
+    surface_waits_ms: Vec<f32>,
     sync_times_ms: Vec<f32>,
     peak_in_flight: u32,
     peak_generation_queued: u32,
@@ -172,6 +177,8 @@ impl PhaseState {
             teleport_pending: matches!(kind, PhaseKind::Teleport { .. }),
             idle_since: None,
             frame_times_ms: Vec::new(),
+            cpu_times_ms: Vec::new(),
+            surface_waits_ms: Vec::new(),
             sync_times_ms: Vec::new(),
             peak_in_flight: 0,
             peak_generation_queued: 0,
@@ -201,6 +208,14 @@ pub struct Benchmark {
     finished: bool,
     visibility_sampler: Option<VisibilitySampler>,
     latest_visibility: VisibilitySample,
+    graphics: GraphicsInfo,
+}
+
+#[derive(Serialize, Default)]
+pub struct GraphicsInfo {
+    pub adapter: String,
+    pub backend: String,
+    pub present_mode: String,
 }
 
 impl Benchmark {
@@ -223,7 +238,12 @@ impl Benchmark {
             finished: false,
             visibility_sampler: None,
             latest_visibility: VisibilitySample::default(),
+            graphics: GraphicsInfo::default(),
         }
+    }
+
+    pub fn set_graphics_info(&mut self, graphics: GraphicsInfo) {
+        self.graphics = graphics;
     }
 
     pub fn is_finished(&self) -> bool {
@@ -264,9 +284,11 @@ impl Benchmark {
     }
 
     /// Records the frame that was just rendered and advances to the next phase when the current one is done.
+    /// `surface_wait` is the previous frame's time spent acquiring and presenting the surface texture.
     pub fn on_frame(
         &mut self,
         sync_time: Duration,
+        surface_wait: Duration,
         world: &RenderWorld,
         world_renderer: &WorldRenderer,
     ) {
@@ -285,9 +307,16 @@ impl Benchmark {
             ));
         }
         if let Some(last_frame) = self.last_frame.replace(now) {
+            let frame_time = now.duration_since(last_frame);
             self.phase
                 .frame_times_ms
-                .push(now.duration_since(last_frame).as_secs_f32() * 1000.0);
+                .push(frame_time.as_secs_f32() * 1000.0);
+            self.phase
+                .cpu_times_ms
+                .push(frame_time.saturating_sub(surface_wait).as_secs_f32() * 1000.0);
+            self.phase
+                .surface_waits_ms
+                .push(surface_wait.as_secs_f32() * 1000.0);
         }
         self.phase
             .sync_times_ms
@@ -337,6 +366,7 @@ impl Benchmark {
                 total_chunks: world.chunks.len(),
                 surrounding_not_ready,
                 frame_time_ms: self.phase.frame_times_ms.last().copied().unwrap_or(0.0),
+                cpu_time_ms: self.phase.cpu_times_ms.last().copied().unwrap_or(0.0),
                 face_bytes_used: face_bytes_used(world_renderer),
             });
         }
@@ -390,6 +420,8 @@ impl Benchmark {
             frames: FrameResult {
                 count: phase.sync_times_ms.len(),
                 frame_time_ms: Percentiles::from_samples(&phase.frame_times_ms),
+                cpu_time_ms: Percentiles::from_samples(&phase.cpu_times_ms),
+                surface_wait_ms: Percentiles::from_samples(&phase.surface_waits_ms),
                 sync_with_world_ms: Percentiles::from_samples(&phase.sync_times_ms),
             },
             throughput: ThroughputResult::new(&counters, wall_time_s),
@@ -449,6 +481,7 @@ impl Benchmark {
             debug_build: cfg!(debug_assertions),
             superluminal: cfg!(feature = "superluminal"),
             resolution: BENCHMARK_RESOLUTION,
+            graphics: &self.graphics,
             startup_s: self.startup.unwrap_or_default().as_secs_f64(),
             total_time_s: self.started.elapsed().as_secs_f64(),
             phases: &self.results,
@@ -466,8 +499,26 @@ impl Benchmark {
         }
         std::fs::write(&path, serde_json::to_string_pretty(&report)?)?;
 
-        println!("Startup: {:.2} s", report.startup_s);
+        println!(
+            "{} ({}, {}). Startup: {:.2} s",
+            self.graphics.adapter,
+            self.graphics.backend,
+            self.graphics.present_mode,
+            report.startup_s
+        );
         println!("{}", summary_table(&self.results));
+        let throttled: Vec<&str> = self
+            .results
+            .iter()
+            .filter(|r| r.frames.surface_wait_ms.p50 > THROTTLED_SURFACE_WAIT_MS)
+            .map(|r| r.name)
+            .collect();
+        if !throttled.is_empty() {
+            println!(
+                "Warning: presentation throttled the frame rate in {}. Compare CPU times instead of frame times there.",
+                throttled.join(", ")
+            );
+        }
         println!("Benchmark report written to {}", path.display());
         Ok(())
     }
@@ -536,12 +587,13 @@ fn git_commit() -> Option<String> {
 
 fn summary_table(results: &[PhaseResult]) -> String {
     let mut table = format!(
-        "{:<12} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9} {:>10} {:>10} {:>8} {:>10}\n",
+        "{:<12} {:>8} {:>8} {:>8} {:>8} {:>9} {:>9} {:>9} {:>10} {:>10} {:>8} {:>10}\n",
         "phase",
         "time s",
-        "p50 ms",
-        "p99 ms",
-        "max ms",
+        "cpu p50",
+        "cpu p99",
+        "cpu max",
+        "wait p50",
         "gen/s",
         "mesh/s",
         "ready p95",
@@ -551,12 +603,13 @@ fn summary_table(results: &[PhaseResult]) -> String {
     );
     for r in results {
         table += &format!(
-            "{:<12} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>9.0} {:>9.0} {:>10.1} {:>10.1} {:>8} {:>10.0}{}\n",
+            "{:<12} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>9.2} {:>9.0} {:>9.0} {:>10.1} {:>10.1} {:>8} {:>10.0}{}\n",
             r.name,
             r.wall_time_s,
-            r.frames.frame_time_ms.p50,
-            r.frames.frame_time_ms.p99,
-            r.frames.frame_time_ms.max,
+            r.frames.cpu_time_ms.p50,
+            r.frames.cpu_time_ms.p99,
+            r.frames.cpu_time_ms.max,
+            r.frames.surface_wait_ms.p50,
             r.throughput.generated_per_s,
             r.throughput.meshed_per_s,
             r.latency_ms.chunk_ready.p95,
@@ -577,6 +630,7 @@ struct Report<'a> {
     debug_build: bool,
     superluminal: bool,
     resolution: (u32, u32),
+    graphics: &'a GraphicsInfo,
     startup_s: f64,
     total_time_s: f64,
     phases: &'a [PhaseResult],
@@ -601,7 +655,12 @@ struct PhaseResult {
 #[derive(Serialize)]
 struct FrameResult {
     count: usize,
+    /// Time between frames, including waits for presentation.
     frame_time_ms: Percentiles,
+    /// Frame time minus surface wait. Unaffected by presentation throttling.
+    cpu_time_ms: Percentiles,
+    /// Time spent acquiring and presenting the surface texture.
+    surface_wait_ms: Percentiles,
     sync_with_world_ms: Percentiles,
 }
 
@@ -688,6 +747,7 @@ struct TimelineSample {
     total_chunks: usize,
     surrounding_not_ready: u32,
     frame_time_ms: f32,
+    cpu_time_ms: f32,
     face_bytes_used: u64,
 }
 

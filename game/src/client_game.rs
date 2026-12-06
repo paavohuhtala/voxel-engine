@@ -19,7 +19,7 @@ use engine::{
 };
 
 use crate::{
-    benchmark::Benchmark,
+    benchmark::{Benchmark, GraphicsInfo},
     client_types::ClientEngineContext,
     config::ClientConfig,
     egui::{
@@ -93,7 +93,12 @@ impl Game for ClientGame {
             let sync_start = Instant::now();
             renderer.world_renderer.sync_with_world(world);
             if let Some(benchmark) = &mut self.benchmark {
-                benchmark.on_frame(sync_start.elapsed(), world, &renderer.world_renderer);
+                benchmark.on_frame(
+                    sync_start.elapsed(),
+                    renderer.last_surface_wait,
+                    world,
+                    &renderer.world_renderer,
+                );
                 if benchmark.is_finished() {
                     self.should_exit = true;
                 }
@@ -195,10 +200,21 @@ impl ClientGame {
         .context("Failed to create the renderer")
         .unwrap();
 
-        let egui_renderer = EguiInstance::new(window.clone(), &renderer.device, &renderer.queue);
-        self.egui = Some(egui_renderer);
+        // The debug UI isn't used during benchmarks and would add its own cost to every frame.
+        if !self.is_benchmark() {
+            let egui_renderer =
+                EguiInstance::new(window.clone(), &renderer.device, &renderer.queue);
+            self.egui = Some(egui_renderer);
+        }
 
         renderer.set_camera_immediate(&self.ctx.player.camera);
+        if let Some(benchmark) = &mut self.benchmark {
+            benchmark.set_graphics_info(GraphicsInfo {
+                adapter: renderer.adapter_name.clone(),
+                backend: format!("{:?}", renderer.backend),
+                present_mode: format!("{:?}", renderer.present_mode),
+            });
+        }
 
         // renderer.world_renderer.create_all_chunks(&self.ctx.world);
 

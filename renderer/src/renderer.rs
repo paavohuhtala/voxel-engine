@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use engine::{
     assets::blocks::BlockDatabase,
@@ -28,6 +31,12 @@ pub struct Renderer {
     window: Arc<Window>,
     pub world_renderer: WorldRenderer,
     pub enabled_features: Arc<EnabledFeatures>,
+    pub adapter_name: String,
+    pub backend: wgpu::Backend,
+    pub present_mode: wgpu::PresentMode,
+    /// Time the last frame spent acquiring and presenting the surface texture.
+    /// High values mean presentation is throttling the frame rate.
+    pub last_surface_wait: Duration,
 }
 
 pub struct EnabledFeatures {
@@ -54,6 +63,8 @@ impl Renderer {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             // Debug and validation layers only in debug builds; they distort release and profiling measurements.
             flags: InstanceFlags::from_build_config().with_env(),
+            // The backend can be overridden with WGPU_BACKEND, e.g. `vulkan` or `dx12`.
+            backends: wgpu::Backends::all().with_env(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let window_clone = window.clone();
@@ -102,20 +113,15 @@ impl Renderer {
             .copied()
             .unwrap_or(surface_capabilities.formats[0]);
 
-        let present_mode = {
-            #[cfg(feature = "superluminal")]
-            {
-                wgpu::PresentMode::AutoNoVsync
-            }
-            #[cfg(not(feature = "superluminal"))]
-            {
-                if config.enable_vsync && !force_no_vsync {
-                    wgpu::PresentMode::AutoVsync
-                } else {
-                    wgpu::PresentMode::AutoNoVsync
-                }
-            }
-        };
+        let vsync = config.enable_vsync && !force_no_vsync && !cfg!(feature = "superluminal");
+        let present_mode = choose_present_mode(&surface_capabilities.present_modes, vsync);
+        let adapter_info = adapter.get_info();
+        log::info!(
+            "Using {} ({:?}), present mode {:?}",
+            adapter_info.name,
+            adapter_info.backend,
+            present_mode
+        );
 
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -161,6 +167,10 @@ impl Renderer {
             window,
             world_renderer,
             enabled_features,
+            backend: adapter_info.backend,
+            adapter_name: adapter_info.name.clone(),
+            present_mode,
+            last_surface_wait: Duration::ZERO,
         })
     }
 
@@ -208,7 +218,10 @@ impl Renderer {
             return Ok(());
         }
 
-        let output = match self.surface.get_current_texture() {
+        let acquire_start = Instant::now();
+        let output = self.surface.get_current_texture();
+        let acquire_time = acquire_start.elapsed();
+        let output = match output {
             wgpu::CurrentSurfaceTexture::Success(output)
             | wgpu::CurrentSurfaceTexture::Suboptimal(output) => output,
             wgpu::CurrentSurfaceTexture::Lost => {
@@ -272,7 +285,9 @@ impl Renderer {
         }
 
         self.queue.submit([encoder.finish()]);
+        let present_start = Instant::now();
         self.queue.present(output);
+        self.last_surface_wait = acquire_time + present_start.elapsed();
         profiling::finish_frame!();
 
         Ok(())
@@ -281,4 +296,18 @@ impl Renderer {
     pub fn is_minimized(&self) -> bool {
         self.window.is_minimized().unwrap_or(false)
     }
+}
+
+/// Picks the present mode explicitly instead of using `Auto*`, so the chosen mode can be logged.
+fn choose_present_mode(supported: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
+    let preferred: &[wgpu::PresentMode] = if vsync {
+        &[wgpu::PresentMode::FifoRelaxed]
+    } else {
+        &[wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox]
+    };
+    preferred
+        .iter()
+        .copied()
+        .find(|mode| supported.contains(mode))
+        .unwrap_or(wgpu::PresentMode::Fifo)
 }
