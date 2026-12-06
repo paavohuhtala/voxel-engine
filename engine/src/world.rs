@@ -12,11 +12,11 @@ use crate::{
     worldgen::WorldGenerator,
 };
 
-pub type WorldChunks<T> = dashmap::DashMap<ChunkPos, Chunk<T>, ahash::RandomState>;
+pub type WorldChunks = dashmap::DashMap<ChunkPos, Chunk, ahash::RandomState>;
 
 pub struct World<T: IChunkRenderState = ()> {
     pub chunk_loader: ChunkLoaderHandle<T>,
-    pub chunks: Arc<WorldChunks<T>>,
+    pub chunks: Arc<WorldChunks>,
     statistics: WorldStatistics,
 }
 

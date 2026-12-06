@@ -229,10 +229,8 @@ pub struct WorldRenderer {
     scene_texture: Texture,
     post_fx: PostFxRenderer,
     pub texture_manager: TextureManager,
-    /// Maps chunk positions to their GPU chunk IDs for rendering
-    rendered_chunks: HashMap<ChunkPos, u32>,
-    /// Cached mesh AABBs for currently rendered chunks (chunk-local coordinates).
-    rendered_chunk_aabbs: HashMap<ChunkPos, AABB8>,
+    /// GPU state of every chunk that has a mesh.
+    chunk_render_states: HashMap<ChunkPos, ChunkRenderState>,
     /// Whether to show chunk boundary wireframes for debugging
     pub show_chunk_bounds: bool,
     /// If true, the chunk bounds debug pass draws each chunk's mesh AABB instead of the full chunk.
@@ -267,7 +265,7 @@ impl WorldRenderer {
         let camera_chunk = self.camera_chunk_pos();
         let mut heap: BinaryHeap<DebugChunkCandidate> = BinaryHeap::new();
 
-        for pos in self.rendered_chunks.keys() {
+        for pos in self.chunk_render_states.keys() {
             let p = pos.0;
             let dist = (p - camera_chunk).abs().max_element();
             let candidate = DebugChunkCandidate {
@@ -298,7 +296,7 @@ impl WorldRenderer {
         let camera_chunk = self.camera_chunk_pos();
         let mut heap: BinaryHeap<DebugChunkCandidate> = BinaryHeap::new();
 
-        for pos in self.rendered_chunk_aabbs.keys() {
+        for pos in self.chunk_render_states.keys() {
             let p = pos.0;
             let dist = (p - camera_chunk).abs().max_element();
             let candidate = DebugChunkCandidate {
@@ -321,8 +319,8 @@ impl WorldRenderer {
         let mut out = Vec::with_capacity(picked.len());
         for c in picked {
             let pos = IVec3::from_array(c.pos);
-            if let Some(aabb) = self.rendered_chunk_aabbs.get(&ChunkPos(pos)) {
-                out.push((pos, *aabb));
+            if let Some(render_state) = self.chunk_render_states.get(&ChunkPos(pos)) {
+                out.push((pos, render_state.mesh.aabb));
             }
         }
 
@@ -393,11 +391,14 @@ impl WorldRenderer {
             scene_texture,
             post_fx,
             texture_manager,
-            rendered_chunks: HashMap::new(),
-            rendered_chunk_aabbs: HashMap::new(),
+            chunk_render_states: HashMap::new(),
             show_chunk_bounds: false,
             use_mesh_aabb_for_bounds: false,
         }
+    }
+
+    pub fn chunk_render_state(&self, pos: ChunkPos) -> Option<&ChunkRenderState> {
+        self.chunk_render_states.get(&pos)
     }
 
     pub fn create_chunk_render_context(&self) -> ChunkRenderContext {
@@ -428,15 +429,11 @@ impl WorldRenderer {
                             ChunkState::ReadyEmpty
                         };
 
-                        // While we hold the map entry, the chunk can't be unloaded.
-                        // If the chunk is no longer in the map or was re-created, the render state is dropped.
-                        let Some(mut chunk) = world.chunks.get_mut(&pos) else {
-                            continue;
-                        };
-                        if !update.handle.refers_to(&chunk)
-                            || !update
-                                .handle
-                                .try_transition(ChunkState::WaitingForRendererFlush, target_state)
+                        // If the chunk was unloaded, the transition fails and the render state is dropped.
+                        // If it succeeds, the chunk's unload event comes after this one.
+                        if !update
+                            .handle
+                            .try_transition(ChunkState::WaitingForRendererFlush, target_state)
                         {
                             continue;
                         }
@@ -445,24 +442,17 @@ impl WorldRenderer {
                             .record(update.handle.created_at.elapsed());
 
                         if let Some(render_state) = update.render_state {
-                            self.rendered_chunks
-                                .insert(pos, render_state.chunk_gpu_id() as u32);
-                            self.rendered_chunk_aabbs
-                                .insert(pos, render_state.mesh.aabb);
-                            chunk.render_state = Some(render_state);
+                            self.chunk_render_states.insert(pos, render_state);
                         }
                     }
                 }
-                ChunkLoaderEvent::ChunksUnloaded(unloaded_chunks) => {
-                    for unloaded in unloaded_chunks {
-                        self.rendered_chunks.remove(&unloaded.pos);
-                        self.rendered_chunk_aabbs.remove(&unloaded.pos);
+                ChunkLoaderEvent::ChunksUnloaded(positions) => {
+                    for pos in positions {
+                        self.chunk_render_states.remove(&pos);
                     }
                 }
-                ChunkLoaderEvent::WorldReset(removed_render_states) => {
-                    self.rendered_chunks.clear();
-                    self.rendered_chunk_aabbs.clear();
-                    drop(removed_render_states);
+                ChunkLoaderEvent::WorldReset => {
+                    self.chunk_render_states.clear();
                 }
             }
         }
@@ -485,7 +475,11 @@ impl WorldRenderer {
         self.post_fx.update(time);
 
         // Collect chunk IDs for rendering
-        let chunk_ids: Vec<u32> = self.rendered_chunks.values().copied().collect();
+        let chunk_ids: Vec<u32> = self
+            .chunk_render_states
+            .values()
+            .map(|render_state| render_state.chunk_gpu_id() as u32)
+            .collect();
 
         let frustum = self.camera.interpolated_camera.frustum;
         // Update culling params

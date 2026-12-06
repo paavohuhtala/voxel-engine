@@ -267,11 +267,10 @@ impl ChunkNeighborState {
     }
 }
 
-pub struct Chunk<T: IChunkRenderState = ()> {
+pub struct Chunk {
     pub position: ChunkPos,
     pub data: Option<ChunkData>,
     pub state: Arc<AtomicCell<ChunkState>>,
-    pub render_state: Option<T>,
     pub neighbor_state: Arc<ChunkNeighborState>,
     pub created_at: Instant,
 }
@@ -296,11 +295,6 @@ impl Debug for ChunkHandle {
 impl ChunkHandle {
     pub fn state(&self) -> ChunkState {
         self.state.load()
-    }
-
-    /// Returns true if this handle was created from `chunk` (and not another chunk that was later created at the same position).
-    pub fn refers_to<T: IChunkRenderState>(&self, chunk: &Chunk<T>) -> bool {
-        Arc::ptr_eq(&self.state, &chunk.state)
     }
 
     /// Attempts a single atomic state transition from `from` to `to`.
@@ -375,7 +369,7 @@ impl IChunkRenderState for () {
     }
 }
 
-impl<T: IChunkRenderState> Chunk<T> {
+impl Chunk {
     pub fn new(position: ChunkPos) -> Self {
         CHUNKS_BY_STATE.increment(ChunkState::Initial);
 
@@ -383,7 +377,6 @@ impl<T: IChunkRenderState> Chunk<T> {
             position,
             data: None,
             state: Arc::new(AtomicCell::new(ChunkState::Initial)),
-            render_state: None,
             neighbor_state: Arc::default(),
             created_at: Instant::now(),
         }

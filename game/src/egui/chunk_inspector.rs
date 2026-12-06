@@ -4,15 +4,18 @@ use engine::{
     limits::VIEW_DISTANCE,
     math::aabb::AABB,
     voxels::{
-        chunk::{CHUNK_SIZE, ChunkData, ChunkState, IChunkRenderState},
+        chunk::{CHUNK_SIZE, Chunk, ChunkData, ChunkState, IChunkRenderState},
         coord::ChunkPos,
         voxel::Voxel,
     },
 };
 use glam::{IVec3, Vec3, Vec4};
 use renderer::{
-    renderer_types::{RenderChunk, RenderWorld},
-    rendering::{resolution::Resolution, world_renderer::WorldRenderer},
+    renderer_types::RenderWorld,
+    rendering::{
+        resolution::Resolution,
+        world_renderer::{ChunkRenderState, WorldRenderer},
+    },
 };
 
 pub struct ChunkInspectorState {
@@ -60,6 +63,7 @@ pub fn draw_chunk_inspector_ui(
 
         if let Some(hit) = pick_chunk_under_cursor(
             world,
+            world_renderer,
             camera,
             resolution,
             pos,
@@ -69,7 +73,7 @@ pub fn draw_chunk_inspector_ui(
             state.selected = Some(hit);
 
             if state.log_on_pick {
-                log_selected_chunk(world, hit);
+                log_selected_chunk(world, world_renderer, hit);
             }
         }
     }
@@ -121,7 +125,7 @@ pub fn draw_chunk_inspector_ui(
             }
         }
 
-        if let Some(render_state) = chunk.render_state.as_ref() {
+        if let Some(render_state) = world_renderer.chunk_render_state(selected) {
             ui.separator();
             ui.label("Render:");
             ui.label(format!("GPU chunk id: {}", render_state.chunk_gpu_id()));
@@ -132,7 +136,7 @@ pub fn draw_chunk_inspector_ui(
 
             // Show which AABB the picker will use.
             let (pick_label, pick_aabb) =
-                chunk_pick_aabb(selected, chunk.value(), state.use_mesh_aabb);
+                chunk_pick_aabb(selected, Some(render_state), state.use_mesh_aabb);
             ui.separator();
             ui.label(format!("Pick AABB: {}", pick_label));
             ui.label(format!("AABB min: {:?}", pick_aabb.min));
@@ -148,7 +152,7 @@ fn is_pointer_over_egui_window(context: &egui::Context) -> bool {
         .is_some_and(|layer| layer.order != egui::Order::Background)
 }
 
-fn log_selected_chunk(world: &RenderWorld, pos: ChunkPos) {
+fn log_selected_chunk(world: &RenderWorld, world_renderer: &WorldRenderer, pos: ChunkPos) {
     let Some(chunk) = world.chunks.get(&pos) else {
         log::info!("{:?}: not present", pos);
         return;
@@ -162,7 +166,7 @@ fn log_selected_chunk(world: &RenderWorld, pos: ChunkPos) {
         chunk.neighbor_state.load()
     );
 
-    if let Some(render_state) = chunk.render_state.as_ref() {
+    if let Some(render_state) = world_renderer.chunk_render_state(pos) {
         msg.push_str(&format!(
             ", gpu_id={}, faces_bytes={}",
             render_state.chunk_gpu_id(),
@@ -181,6 +185,7 @@ struct PickSettings {
 
 fn pick_chunk_under_cursor(
     world: &RenderWorld,
+    world_renderer: &WorldRenderer,
     camera: &Camera,
     resolution: Resolution,
     cursor_pos: egui::Pos2,
@@ -189,18 +194,18 @@ fn pick_chunk_under_cursor(
 ) -> Option<ChunkPos> {
     let (origin, dir) = screen_ray(camera, resolution, cursor_pos, pixels_per_point)?;
 
-    pick_first_existing_chunk(world, origin, dir, settings)
-        .or_else(|| pick_by_aabb_intersection(world, origin, dir, settings))
+    pick_first_existing_chunk(world, world_renderer, origin, dir, settings)
+        .or_else(|| pick_by_aabb_intersection(world, world_renderer, origin, dir, settings))
 }
 
 fn chunk_pick_aabb(
     pos: ChunkPos,
-    chunk: &RenderChunk,
+    render_state: Option<&ChunkRenderState>,
     use_mesh_aabb: bool,
 ) -> (&'static str, AABB) {
     let origin = pos.origin().0.as_vec3();
 
-    if use_mesh_aabb && let Some(render_state) = chunk.render_state.as_ref() {
+    if use_mesh_aabb && let Some(render_state) = render_state {
         // Mesh AABB is in chunk-local voxel coordinates (u8 in [0,16)).
         // `compute_aabb` stores max as the maximum occupied voxel coordinate (inclusive).
         // Convert to world-space by expanding max by +1 voxel.
@@ -252,7 +257,7 @@ fn screen_ray(
     Some((origin, dir))
 }
 
-fn is_pickable_render_chunk(chunk: &RenderChunk, skip_empty_chunks: bool) -> bool {
+fn is_pickable_render_chunk(chunk: &Chunk, skip_empty_chunks: bool) -> bool {
     if !skip_empty_chunks {
         return true;
     }
@@ -274,6 +279,7 @@ fn is_pickable_render_chunk(chunk: &RenderChunk, skip_empty_chunks: bool) -> boo
 
 fn pick_by_aabb_intersection(
     world: &RenderWorld,
+    world_renderer: &WorldRenderer,
     origin: Vec3,
     dir: Vec3,
     settings: &PickSettings,
@@ -294,7 +300,8 @@ fn pick_by_aabb_intersection(
         }
 
         let pos = *entry.key();
-        let (_label, aabb) = chunk_pick_aabb(pos, entry.value(), use_mesh_aabb);
+        let (_label, aabb) =
+            chunk_pick_aabb(pos, world_renderer.chunk_render_state(pos), use_mesh_aabb);
 
         if let Some(t) = ray_aabb_tmin(origin, dir, &aabb)
             && t >= 0.0
@@ -347,6 +354,7 @@ fn ray_aabb_tmin(origin: Vec3, dir: Vec3, aabb: &AABB) -> Option<f32> {
 
 fn pick_first_existing_chunk(
     world: &RenderWorld,
+    world_renderer: &WorldRenderer,
     origin: Vec3,
     dir: Vec3,
     settings: &PickSettings,
@@ -408,7 +416,8 @@ fn pick_first_existing_chunk(
             continue;
         }
 
-        let (_label, aabb) = chunk_pick_aabb(pos, chunk.value(), use_mesh_aabb);
+        let (_label, aabb) =
+            chunk_pick_aabb(pos, world_renderer.chunk_render_state(pos), use_mesh_aabb);
         if let Some(t) = ray_aabb_tmin(origin, dir, &aabb)
             && t >= 0.0
             && t <= max_distance

@@ -1,7 +1,7 @@
 use std::hint::unreachable_unchecked;
 
 use crate::voxels::{
-    chunk::{CHUNK_SIZE, Chunk, ChunkData, IChunkRenderState},
+    chunk::{CHUNK_SIZE, Chunk, ChunkData},
     coord::LocalPos,
     face::Face,
     voxel::Voxel,
@@ -26,7 +26,7 @@ impl Border {
         }
     }
 
-    pub fn copy_from_chunk<T: IChunkRenderState>(&mut self, chunk: &Chunk<T>) {
+    pub fn copy_from_chunk(&mut self, chunk: &Chunk) {
         let Some(chunk_data) = chunk.data.as_ref() else {
             panic!(
                 "Tried to copy border from chunk at position {:?} which has no data",

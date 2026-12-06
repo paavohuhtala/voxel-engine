@@ -3,7 +3,7 @@ use thiserror::Error;
 use crate::{
     voxels::{
         border::Border,
-        chunk::{ChunkState, IChunkRenderState},
+        chunk::ChunkState,
         coord::{ChunkPos, WorldPos},
         face::Face,
         unpacked_chunk::{UnpackedChunk, UnpackedChunkResult},
@@ -69,8 +69,8 @@ impl ChunkMeshGeneratorInput {
         }
     }
 
-    pub fn try_from_map<T: IChunkRenderState>(
-        chunks: &WorldChunks<T>,
+    pub fn try_from_map(
+        chunks: &WorldChunks,
         center_pos: ChunkPos,
     ) -> Result<Option<Self>, MeshGeneratorInputError> {
         let Some(chunk) = chunks.get(&center_pos) else {

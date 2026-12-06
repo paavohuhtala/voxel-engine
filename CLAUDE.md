@@ -40,7 +40,7 @@ In-game keys: Esc quit, F2 toggle AO, F3 toggle camera movement, F4 face debug c
 
 Chunks are 16³ (`CHUNK_SIZE`). `ChunkData` is either a single solid voxel or a palette-packed `PackedChunk` (bits per voxel grows with the palette). `UnpackedChunk` is a flat array used temporarily for meshing. Coordinate newtypes in `voxels/coord.rs` (`WorldPos`, `ChunkPos`, `LocalPos`, `WorldPosF`) — use their conversions rather than raw `IVec3` math.
 
-The world is `World<T>` holding `Arc<DashMap<ChunkPos, Chunk<T>>>`, shared between the main thread and loader threads. `T: IChunkRenderState` is the per-chunk GPU state; `engine` uses `()` and the renderer uses `ChunkRenderState` (`renderer::renderer_types::RenderWorld = World<ChunkRenderState>`).
+The world is `World<T>` holding `Arc<DashMap<ChunkPos, Chunk>>`, shared between the main thread and loader threads. `T: IChunkRenderState` is the per-chunk GPU state; `engine` uses `()` and the renderer uses `ChunkRenderState` (`renderer::renderer_types::RenderWorld = World<ChunkRenderState>`). Render states are not stored in `Chunk`: `WorldRenderer` owns them in its own map, keyed by position.
 
 ### Chunk lifecycle (`engine/src/chunk_loader.rs`, `voxels/chunk.rs`)
 
@@ -51,13 +51,13 @@ A chunk is only meshed once all 6 neighbors are generated, tracked by an atomic 
 Threads:
 - **Coordinator** (`ChunkLoader::run`) — receives worker events and enqueues meshing jobs.
 - **Camera worker** — on camera movement, enqueues generation for newly in-range chunks and unloads those beyond `UNLOAD_DISTANCE`; handles large teleports with a `WorldReset`.
-- **Worker pool** (16 threads) — pulls jobs from the shared `LoaderJobQueue`, prioritized by Chebyshev distance to the camera and job type; generates voxels via `WorldGenerator`, meshes via `GreedyMesher`, and uploads meshes through the render context.
+- **Worker pool** (logical cores minus 4) — pulls jobs from the shared `LoaderJobQueue`, prioritized by Chebyshev distance to the camera and job type; generates voxels via `WorldGenerator`, meshes via `GreedyMesher`, and uploads meshes through the render context.
 
 Distances live in `engine/src/limits.rs` (`VIEW_DISTANCE`, `LOAD_DISTANCE`, `UNLOAD_DISTANCE`); renderer GPU capacity (`renderer/src/rendering/limits.rs`) is derived from them.
 
 ### Engine ↔ renderer boundary
 
-`IChunkRenderContext` / `IChunkRenderState` (in `voxels/chunk.rs`) let loader workers upload meshes without knowing about wgpu. The renderer's `ChunkRenderContext` batches writes in a `BufferUpdateBatcher`; `flush()` produces a command buffer sent back in `ChunkLoaderEvent::ChunkMeshesReady`. On the main thread, `WorldRenderer::sync_with_world` drains loader events, submits the command buffers, and moves chunks to `Ready`/`ReadyEmpty`.
+`IChunkRenderContext` / `IChunkRenderState` (in `voxels/chunk.rs`) let loader workers upload meshes without knowing about wgpu. The renderer's `ChunkRenderContext` batches writes in a `BufferUpdateBatcher`; `flush()` produces a command buffer sent back in `ChunkLoaderEvent::ChunkMeshesReady`. On the main thread, `WorldRenderer::sync_with_world` drains loader events, submits the command buffers, moves chunks to `Ready`/`ReadyEmpty` and stores their render states. Only the main thread drops render states, after submitting the copies that write to them.
 
 ### Meshing and GPU data
 

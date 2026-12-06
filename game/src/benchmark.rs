@@ -30,10 +30,7 @@ use engine::{
     },
 };
 use glam::{IVec3, Vec3};
-use renderer::{
-    renderer_types::RenderWorld,
-    rendering::world_renderer::{ChunkRenderState, WorldRenderer},
-};
+use renderer::{renderer_types::RenderWorld, rendering::world_renderer::WorldRenderer};
 use serde::Serialize;
 
 pub const BENCHMARK_RESOLUTION: (u32, u32) = (1600, 900);
@@ -824,7 +821,7 @@ struct VisibilitySampler {
 }
 
 impl VisibilitySampler {
-    fn start(chunks: Arc<WorldChunks<ChunkRenderState>>, camera: Arc<RwLock<Camera>>) -> Self {
+    fn start(chunks: Arc<WorldChunks>, camera: Arc<RwLock<Camera>>) -> Self {
         let (sender, receiver) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
@@ -841,7 +838,7 @@ impl VisibilitySampler {
     }
 
     fn run(
-        chunks: &WorldChunks<ChunkRenderState>,
+        chunks: &WorldChunks,
         camera: &RwLock<Camera>,
         sender: &Sender<VisibilitySample>,
         stop: &AtomicBool,
@@ -857,7 +854,7 @@ impl VisibilitySampler {
         }
     }
 
-    fn sample(chunks: &WorldChunks<ChunkRenderState>, camera: &Camera) -> VisibilitySample {
+    fn sample(chunks: &WorldChunks, camera: &Camera) -> VisibilitySample {
         profiling::scope!("VisibilitySampler::sample");
         let center = camera.get_current_chunk();
         let chunk_extent = Vec3::splat(CHUNK_SIZE as f32);

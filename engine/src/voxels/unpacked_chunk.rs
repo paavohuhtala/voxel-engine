@@ -3,7 +3,7 @@ use glam::U8Vec3;
 use crate::{
     math::aabb::AABB8,
     voxels::{
-        chunk::{CHUNK_SIZE, CHUNK_VOLUME, Chunk, ChunkData, IChunkRenderState},
+        chunk::{CHUNK_SIZE, CHUNK_VOLUME, Chunk, ChunkData},
         coord::LocalPos,
         voxel::Voxel,
     },
@@ -26,7 +26,7 @@ impl UnpackedChunk {
         }
     }
 
-    pub fn try_from_chunk<T: IChunkRenderState>(chunk: &Chunk<T>) -> UnpackedChunkResult {
+    pub fn try_from_chunk(chunk: &Chunk) -> UnpackedChunkResult {
         let Some(chunk_data) = chunk.data.as_ref() else {
             panic!(
                 "Tried to unpack chunk at position {:?} which has no data",
