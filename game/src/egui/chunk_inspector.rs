@@ -47,7 +47,7 @@ pub fn draw_chunk_inspector_ui(
 
     if state.enabled
         && context.input(|i| i.pointer.primary_clicked())
-        && !context.is_pointer_over_egui()
+        && !is_pointer_over_egui_window(context)
         && let Some(pos) = context.input(|i| i.pointer.interact_pos())
     {
         let pixels_per_point = context.pixels_per_point();
@@ -139,6 +139,13 @@ pub fn draw_chunk_inspector_ui(
             ui.label(format!("AABB max: {:?}", pick_aabb.max));
         }
     });
+}
+
+fn is_pointer_over_egui_window(context: &egui::Context) -> bool {
+    context
+        .input(|i| i.pointer.interact_pos())
+        .and_then(|pos| context.layer_id_at(pos))
+        .is_some_and(|layer| layer.order != egui::Order::Background)
 }
 
 fn log_selected_chunk(world: &RenderWorld, pos: ChunkPos) {
