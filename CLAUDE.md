@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A Rust voxel engine (edition 2024) rendering with wgpu 28. Cargo workspace with three crates:
+A Rust voxel engine (edition 2024) rendering with wgpu 30. Cargo workspace with three crates:
 
 - `engine` — renderer-agnostic core: voxel storage, chunk streaming, world generation, meshing, physics (rapier3d/parry3d), config, fixed-timestep game loop.
 - `renderer` — wgpu renderer: GPU memory allocators, render passes, WESL shaders.
@@ -80,8 +80,3 @@ Shaders are WESL in `renderer/assets/shaders/` and are compiled to WGSL at build
 ### Blocks and textures
 
 Block types are defined in `assets/defs/blocks.ron` (id, name, per-face textures). `BlockDatabase` loads them and the textures; workers use the lightweight `BlockDatabaseSlim` (block id → texture indices). Textures are `.png` with `.aseprite` sources in `assets/textures/`.
-
-## Notes
-
-- `egui`/`egui-wgpu`/`egui-winit` are pinned to a git revision because egui doesn't yet have a release supporting wgpu 28.
-- `wesl.toml` and the `bacon run` watch path still point to the old `engine/assets/shaders` location; shaders now live in `renderer/assets/shaders`.
