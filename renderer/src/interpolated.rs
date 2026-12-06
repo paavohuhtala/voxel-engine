@@ -11,6 +11,12 @@ impl Mixable for Vec3 {
     }
 }
 
+impl Mixable for f32 {
+    fn mix(&self, other: &Self, factor: f64) -> Self {
+        self + (other - self) * factor as f32
+    }
+}
+
 impl Mixable for Quat {
     fn mix(&self, other: &Self, factor: f64) -> Self {
         self.slerp(*other, factor as f32)
@@ -23,6 +29,7 @@ impl Mixable for Camera {
             eye: self.eye.mix(&other.eye, factor),
             target: self.target.mix(&other.target, factor),
             up: self.up.mix(&other.up, factor),
+            fov_y_radians: self.fov_y_radians.mix(&other.fov_y_radians, factor),
             ..Default::default()
         }
     }

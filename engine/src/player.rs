@@ -1,13 +1,17 @@
 use crate::{
     camera::Camera,
     game_loop::GameLoopTime,
+    gameplay::fly_camera::{FlyCamera, FlyCameraInput},
     math::spline::{Interpolation, Key, Spline},
 };
 use glam::Vec3;
 
 #[allow(unused)]
 enum CameraMode {
+    /// Free flight controlled by keyboard and mouse.
+    Fly(FlyCamera),
     Rotate,
+    /// Follows `camera_path` while `should_move_camera` is set.
     Path,
 }
 
@@ -25,10 +29,12 @@ pub struct Player {
 impl Player {
     pub fn new() -> Self {
         let camera = Camera::new(
-            Vec3::new(64.0, 32.0, -32.0),
-            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 132.0, 0.0),
+            Vec3::new(0.0, 100.0, 64.0),
             Vec3::Y,
         );
+
+        let fly_camera = FlyCamera::from_camera(&camera);
 
         let camera_path = Spline::from_vec(vec![
             (Key::new(0.0, Vec3::new(0.0, 32.0, 0.0), Interpolation::Linear)),
@@ -51,13 +57,26 @@ impl Player {
             camera_path,
             camera_progress: 0.0,
             camera_angle: 0.0,
-            // camera_mode: CameraMode::Rotate { angle: 0.0 },
-            camera_mode: CameraMode::Path,
+            camera_mode: CameraMode::Fly(fly_camera),
             should_move_camera: false,
         }
     }
 
-    pub fn update(&mut self, time: &GameLoopTime) {
+    /// Switches between flying freely and following the camera path. Flying starts from the current view.
+    pub fn toggle_camera_path(&mut self) {
+        self.camera_mode = match self.camera_mode {
+            CameraMode::Fly(_) => {
+                self.should_move_camera = true;
+                CameraMode::Path
+            }
+            CameraMode::Path | CameraMode::Rotate => {
+                self.should_move_camera = false;
+                CameraMode::Fly(FlyCamera::from_camera(&self.camera))
+            }
+        };
+    }
+
+    pub fn update(&mut self, time: &GameLoopTime, fly_input: &FlyCameraInput) {
         if self.should_move_camera {
             match self.camera_mode {
                 CameraMode::Path => {
@@ -67,10 +86,16 @@ impl Player {
                 CameraMode::Rotate => {
                     self.camera_angle += time.delta_time_s as f32 * 0.5;
                 }
+                CameraMode::Fly(_) => {}
             }
         }
 
-        let (eye, target) = match self.camera_mode {
+        let (eye, target) = match &mut self.camera_mode {
+            CameraMode::Fly(fly_camera) => {
+                fly_camera.update(fly_input, time.delta_time_s as f32);
+                fly_camera.apply(&mut self.camera);
+                return;
+            }
             CameraMode::Path => {
                 self.camera_mode = CameraMode::Path;
                 let eye = self

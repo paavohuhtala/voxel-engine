@@ -4,7 +4,7 @@ use renderer::{renderer_types::RenderWorld, rendering::world_renderer::ChunkRend
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::WindowEvent,
+    event::{DeviceEvent, DeviceId, WindowEvent},
     event_loop::ActiveEventLoop,
     window::{WindowAttributes, WindowId},
 };
@@ -122,7 +122,24 @@ impl ApplicationHandler for Application {
             WindowEvent::KeyboardInput { event, .. } => {
                 self.game_loop.game.on_key_event(&event);
             }
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.game_loop.game.on_mouse_button(button, state);
+            }
+            WindowEvent::Focused(false) => {
+                self.game_loop.game.on_focus_lost();
+            }
             _ => {}
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            self.game_loop.game.on_mouse_motion(delta);
         }
     }
 }

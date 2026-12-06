@@ -2,20 +2,22 @@ use std::{sync::Arc, time::Instant};
 
 use anyhow::Context;
 use egui_wgpu::ScreenDescriptor;
+use glam::Vec2;
 use renderer::{
     renderer::Renderer,
     rendering::resolution::{PhysicalSizeExt, Resolution},
 };
 use winit::{
     dpi::PhysicalPosition,
-    event::{ElementState, KeyEvent},
+    event::{ElementState, KeyEvent, MouseButton},
     keyboard::{KeyCode, PhysicalKey},
-    window::Window,
+    window::{CursorGrabMode, Window},
 };
 
 use engine::{
     config::config_manager::ConfigManager,
     game_loop::{Game, GameLoopTime},
+    gameplay::fly_camera::FlyCameraInput,
 };
 
 use crate::{
@@ -40,6 +42,10 @@ pub struct ClientGame {
     fps_counter: FpsCounter,
     chunk_inspector: ChunkInspectorState,
     benchmark: Option<Benchmark>,
+    window: Option<Arc<Window>>,
+    fly_input: FlyCameraInput,
+    /// Whether mouse movement turns the camera (while the right mouse button is held).
+    mouse_look: bool,
 }
 
 impl Game for ClientGame {
@@ -57,7 +63,8 @@ impl Game for ClientGame {
         if let Some(benchmark) = &mut self.benchmark {
             benchmark.update_camera(time.delta_time_s, &mut self.ctx.player.camera);
         } else {
-            self.ctx.player.update(time);
+            self.ctx.player.update(time, &self.fly_input);
+            self.fly_input.look_delta = Vec2::ZERO;
         }
 
         Ok(())
@@ -151,6 +158,9 @@ impl ClientGame {
             fps_counter: FpsCounter::new(),
             chunk_inspector: ChunkInspectorState::default(),
             benchmark,
+            window: None,
+            fly_input: FlyCameraInput::default(),
+            mouse_look: false,
         }
     }
 
@@ -219,6 +229,7 @@ impl ClientGame {
         // renderer.world_renderer.create_all_chunks(&self.ctx.world);
 
         self.renderer = Some(renderer);
+        self.window = Some(window);
     }
 
     pub fn on_window_resized(&mut self, size: Resolution) {
@@ -254,6 +265,19 @@ impl ClientGame {
             return;
         };
 
+        let pressed = *key_state == ElementState::Pressed;
+        let input = &mut self.fly_input;
+        match code {
+            KeyCode::KeyW => input.forward = pressed,
+            KeyCode::KeyS => input.back = pressed,
+            KeyCode::KeyA => input.left = pressed,
+            KeyCode::KeyD => input.right = pressed,
+            KeyCode::Space => input.up = pressed,
+            KeyCode::ControlLeft | KeyCode::ControlRight => input.down = pressed,
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => input.fast = pressed,
+            _ => {}
+        }
+
         match (code, key_state) {
             (KeyCode::Escape, ElementState::Pressed) => {
                 self.should_exit = true;
@@ -267,7 +291,7 @@ impl ClientGame {
                     .toggle_ao();
             }
             (KeyCode::F3, ElementState::Pressed) => {
-                self.ctx.player.should_move_camera = !self.ctx.player.should_move_camera;
+                self.ctx.player.toggle_camera_path();
             }
             (KeyCode::F4, ElementState::Pressed) => {
                 let world_renderer = &mut self.renderer.as_mut().unwrap().world_renderer;
@@ -279,5 +303,40 @@ impl ClientGame {
             }
             _ => {}
         }
+    }
+
+    pub fn on_mouse_button(&mut self, button: MouseButton, state: ElementState) {
+        if button == MouseButton::Right && !self.is_benchmark() {
+            self.set_mouse_look(state == ElementState::Pressed);
+        }
+    }
+
+    /// Raw mouse movement, unaffected by cursor acceleration or the window edges.
+    pub fn on_mouse_motion(&mut self, delta: (f64, f64)) {
+        if self.mouse_look {
+            self.fly_input.look_delta += Vec2::new(delta.0 as f32, delta.1 as f32);
+        }
+    }
+
+    /// Releases all held keys and the mouse, since key releases are not delivered to an unfocused window.
+    pub fn on_focus_lost(&mut self) {
+        self.fly_input = FlyCameraInput::default();
+        self.set_mouse_look(false);
+    }
+
+    fn set_mouse_look(&mut self, enabled: bool) {
+        self.mouse_look = enabled;
+        let Some(window) = &self.window else {
+            return;
+        };
+        if enabled {
+            // Locking the cursor in place is not supported on every platform (including Windows).
+            let _ = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+        }
+        window.set_cursor_visible(!enabled);
     }
 }
