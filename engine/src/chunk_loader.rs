@@ -13,7 +13,7 @@ use crate::{
     assets::blocks::BlockDatabaseSlim,
     camera::Camera,
     limits::{LOAD_DISTANCE, UNLOAD_DISTANCE},
-    loader_job_queue::{JobPriority, JobType, LoaderJobQueue, QueuedJob},
+    loader_job_queue::{JobPriority, JobType, LoaderJobQueue, QueuedJob, Viewpoint},
     mesh_generation::{
         chunk_mesh_generator_input::{
             ChunkMeshGeneratorInput, MeshGeneratorInputError, MeshGeneratorWarning,
@@ -25,7 +25,7 @@ use crate::{
         chunk::{
             Chunk, ChunkData, ChunkHandle, ChunkState, IChunkRenderContext, IChunkRenderState,
         },
-        coord::{ChunkPos, WorldPosF},
+        coord::ChunkPos,
         face::Face,
     },
     world::WorldChunks,
@@ -53,8 +53,8 @@ pub enum ChunkLoaderCommand {
     Shutdown,
 }
 
-/// The camera's chunk position, published by the camera thread so workers can prioritize the jobs they queue.
-type SharedChunkPos = AtomicCell<ChunkPos>;
+/// The camera's viewpoint, published by the camera thread so workers can prioritize jobs.
+type SharedViewpoint = AtomicCell<Viewpoint>;
 
 pub trait WorldAccess: Send + Sync {
     fn exists(&self, pos: ChunkPos) -> bool;
@@ -282,13 +282,13 @@ impl ChunkLoader {
         world_access: Arc<dyn WorldAccess>,
         render_context: T::Context,
     ) -> ChunkLoaderHandle<T> {
-        let job_queue = Arc::new(LoaderJobQueue::new(UNLOAD_DISTANCE as u32));
+        let job_queue = Arc::new(LoaderJobQueue::new());
         let (command_sender, command_receiver) = crossbeam_channel::unbounded();
         let (camera_moved_sender, camera_moved_receiver) = crossbeam_channel::bounded(1);
         let (event_sender, event_receiver) = crossbeam_channel::unbounded();
 
         let camera = Arc::new(RwLock::new(Camera::default()));
-        let camera_chunk_pos = Arc::new(SharedChunkPos::default());
+        let viewpoint = Arc::new(SharedViewpoint::default());
         let world_generator: Arc<dyn WorldGenerator> = Arc::from(world_generator);
 
         // Worker threads run until the process exits.
@@ -296,7 +296,7 @@ impl ChunkLoader {
             worker_count(),
             event_sender.clone(),
             job_queue.clone(),
-            camera_chunk_pos.clone(),
+            viewpoint.clone(),
             world_generator.clone(),
             block_database,
             world_access.clone(),
@@ -316,7 +316,7 @@ impl ChunkLoader {
                         desired_generation_offsets: generate_desired_chunk_offsets(),
                         job_queue,
                         camera,
-                        camera_chunk_pos,
+                        viewpoint,
 
                         previous_chunk_pos: ChunkPos::new(0, 0, 0),
                         pending_chunk_pos: None,
@@ -352,7 +352,7 @@ struct ChunkLoaderCameraWorker<T: IChunkRenderState> {
     desired_generation_offsets: Vec<IVec3>,
     job_queue: Arc<LoaderJobQueue>,
     camera: Arc<RwLock<Camera>>,
-    camera_chunk_pos: Arc<SharedChunkPos>,
+    viewpoint: Arc<SharedViewpoint>,
 
     previous_chunk_pos: ChunkPos,
     pending_chunk_pos: Option<ChunkPos>,
@@ -449,11 +449,11 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
     // When the camera moves (and on startup), we need to potentially load/unload chunks
     #[profiling::function]
     fn on_camera_moved(&mut self) {
-        let current_chunk_pos = {
+        let (viewpoint, current_chunk_pos) = {
             let camera = self.camera.read().unwrap();
-            WorldPosF(camera.eye).to_chunk_pos()
+            (Viewpoint::from_camera(&camera), camera.get_current_chunk())
         };
-        self.camera_chunk_pos.store(current_chunk_pos);
+        self.viewpoint.store(viewpoint);
 
         // Apply debounce to avoid rapid chunk loading/unloading when the camera is near chunk boundaries
         const CHUNK_POS_DEBOUNCE: Duration = Duration::from_millis(16);
@@ -542,12 +542,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
                 1,
                 |this, chunk_pos| {
                     if !this.world_access.exists(chunk_pos) {
-                        let distance_in_chunks =
-                            chunk_pos.0.chebyshev_distance(current_chunk_pos.0);
-                        let priority = JobPriority {
-                            distance_in_chunks,
-                            job_type: JobType::Generation,
-                        };
+                        let priority = viewpoint.priority(chunk_pos, JobType::Generation);
                         let chunk = this.world_access.insert_initial_chunk(chunk_pos);
                         chunk.set_state(ChunkState::InGenerationQueue);
                         this.generation_job_batch
@@ -568,11 +563,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
                 if !self.world_access.exists(chunk_pos) {
                     let chunk = self.world_access.insert_initial_chunk(chunk_pos);
                     chunk.set_state(ChunkState::InGenerationQueue);
-                    let distance_in_chunks = chunk_pos.0.chebyshev_distance(current_chunk_pos.0);
-                    let priority = JobPriority {
-                        distance_in_chunks,
-                        job_type: JobType::Generation,
-                    };
+                    let priority = viewpoint.priority(chunk_pos, JobType::Generation);
                     self.generation_job_batch
                         .push((ChunkLoaderJob::GenerateChunk(chunk), priority));
 
@@ -603,7 +594,7 @@ impl ChunkLoaderWorkerPool {
         num_workers: usize,
         loader_event_sender: Sender<ChunkLoaderEvent<T>>,
         job_queue: Arc<LoaderJobQueue>,
-        camera_chunk_pos: Arc<SharedChunkPos>,
+        viewpoint: Arc<SharedViewpoint>,
         world_generator: Arc<dyn WorldGenerator>,
         block_database: Arc<BlockDatabaseSlim>,
         chunk_access: Arc<dyn WorldAccess>,
@@ -616,7 +607,7 @@ impl ChunkLoaderWorkerPool {
             let render_context = render_context.clone();
             let loader_event_sender = loader_event_sender.clone();
             let job_queue = job_queue.clone();
-            let camera_chunk_pos = camera_chunk_pos.clone();
+            let viewpoint = viewpoint.clone();
 
             std::thread::Builder::new()
                 .name("Chunk loader worker".to_string())
@@ -627,7 +618,7 @@ impl ChunkLoaderWorkerPool {
                         chunk_access,
                         render_context,
                         job_queue,
-                        camera_chunk_pos,
+                        viewpoint,
                         loader_event_sender,
                     );
 
@@ -644,6 +635,14 @@ pub enum ChunkLoaderJob {
     GenerateMesh(ChunkHandle),
 }
 
+impl ChunkLoaderJob {
+    pub fn pos(&self) -> ChunkPos {
+        match self {
+            ChunkLoaderJob::GenerateChunk(chunk) | ChunkLoaderJob::GenerateMesh(chunk) => chunk.pos,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ChunkMeshUpdate<T> {
     pub handle: ChunkHandle,
@@ -658,7 +657,7 @@ struct ChunkLoaderWorker<T: IChunkRenderState> {
     render_context: T::Context,
     job_queue: Arc<LoaderJobQueue>,
     job_notifications: Receiver<()>,
-    camera_chunk_pos: Arc<SharedChunkPos>,
+    viewpoint: Arc<SharedViewpoint>,
     loader_event_sender: Sender<ChunkLoaderEvent<T>>,
     pending_chunks: Vec<ChunkMeshUpdate<T>>,
     ready_for_meshing: Vec<ChunkHandle>,
@@ -672,7 +671,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
         chunk_access: Arc<dyn WorldAccess>,
         render_context: T::Context,
         job_queue: Arc<LoaderJobQueue>,
-        camera_chunk_pos: Arc<SharedChunkPos>,
+        viewpoint: Arc<SharedViewpoint>,
         loader_event_sender: Sender<ChunkLoaderEvent<T>>,
     ) -> Self {
         let mesh_generator = Arc::new(GreedyMesher::new(block_database));
@@ -685,7 +684,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
             render_context,
             job_queue,
             job_notifications,
-            camera_chunk_pos,
+            viewpoint,
             loader_event_sender,
             pending_chunks: Vec::new(),
             ready_for_meshing: Vec::new(),
@@ -720,13 +719,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
     /// Queues a meshing job, unless another thread already queued one for this chunk.
     fn enqueue_meshing(&self, chunk: ChunkHandle) {
         if chunk.try_transition(ChunkState::Loaded, ChunkState::InMeshingQueue) {
-            let priority = JobPriority {
-                distance_in_chunks: chunk
-                    .pos
-                    .0
-                    .chebyshev_distance(self.camera_chunk_pos.load().0),
-                job_type: JobType::Meshing,
-            };
+            let priority = self.viewpoint.load().priority(chunk.pos, JobType::Meshing);
             self.job_queue
                 .push(ChunkLoaderJob::GenerateMesh(chunk), priority);
         }
@@ -829,7 +822,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
 
     pub fn process_jobs(&mut self) {
         loop {
-            if let Some(QueuedJob { job, queued_at }) = self.job_queue.pop() {
+            if let Some(QueuedJob { job, queued_at }) = self.job_queue.pop(&self.viewpoint.load()) {
                 match job {
                     ChunkLoaderJob::GenerateChunk(chunk) => {
                         self.generate_chunk(chunk, queued_at);
