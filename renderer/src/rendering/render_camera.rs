@@ -2,7 +2,9 @@ use bitfield_struct::bitfield;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, UVec4, Vec3, Vec4};
 
-use engine::{camera::Camera, game_loop::GameLoopTime};
+use engine::{
+    camera::Camera, game_loop::GameLoopTime, limits::VIEW_DISTANCE, voxels::chunk::CHUNK_SIZE,
+};
 
 use crate::{
     interpolated::Interpolated,
@@ -31,6 +33,42 @@ pub struct CameraUniform {
     camera_position: Vec4,
     sun_direction: Vec4,
     debug_flags: UVec4,
+    fog: FogUniform,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Zeroable, Pod)]
+struct FogUniform {
+    start_distance: f32,
+    end_distance: f32,
+    _padding: [f32; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FogSettings {
+    pub start_distance: f32,
+    pub end_distance: f32,
+}
+
+impl FogSettings {
+    pub const MAX_DISTANCE: f32 = ((VIEW_DISTANCE - 1) * CHUNK_SIZE as i32) as f32;
+
+    fn to_uniform(self) -> FogUniform {
+        FogUniform {
+            start_distance: self.start_distance,
+            end_distance: self.end_distance,
+            _padding: [0.0; 2],
+        }
+    }
+}
+
+impl Default for FogSettings {
+    fn default() -> Self {
+        Self {
+            start_distance: Self::MAX_DISTANCE * 0.4,
+            end_distance: Self::MAX_DISTANCE,
+        }
+    }
 }
 
 pub struct RenderCamera {
@@ -39,6 +77,7 @@ pub struct RenderCamera {
     pub sun_direction: Vec3,
     pub enable_ao: bool,
     pub show_face_colors: bool,
+    pub fog: FogSettings,
     resolution: Resolution,
     pub uniform_buffer: GpuBuffer<CameraUniform>,
 }
@@ -57,6 +96,7 @@ impl RenderCamera {
             camera_position: camera.eye.extend(0.0),
             sun_direction: sun_direction.extend(1.0),
             debug_flags: UVec4::new(CameraDebugFlags::new().with_enable_ao(true).into(), 0, 0, 0),
+            fog: FogSettings::default().to_uniform(),
         };
 
         let uniform_buffer = GpuBuffer::new_with_data(
@@ -77,6 +117,7 @@ impl RenderCamera {
                 .normalize(),
             enable_ao: true,
             show_face_colors: false,
+            fog: FogSettings::default(),
         }
     }
 
@@ -135,6 +176,7 @@ impl RenderCamera {
                 0,
                 0,
             ),
+            fog: self.fog.to_uniform(),
         });
     }
 

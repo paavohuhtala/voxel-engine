@@ -1,6 +1,7 @@
 
 import package::common::common::{Chunk, Camera};
 import package::common::packed_face::{VoxelFace, unpack_face};
+import package::common::sky::{apply_distance_fog};
 
 @group(0) @binding(0)
 var<uniform> camera: Camera;
@@ -54,6 +55,7 @@ struct VertexOutput {
     @location(4) ambient_occlusion: f32,
     @location(5) @interpolate(flat) face_id: u32,
     @location(6) @interpolate(flat) show_face_colors: u32,
+    @location(7) world_position: vec3<f32>,
 }
 
 @vertex
@@ -83,6 +85,7 @@ fn vs_main(
     var out: VertexOutput;
     out.position = camera.view_proj * vec4<f32>(vertex_data.position, 1.0);
     out.normal = vertex_data.normal;
+    out.world_position = vertex_data.position;
     out.uv = vertex_data.uv;
 
     let texture_index = face.texture_index;
@@ -230,7 +233,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
     let with_lighting = primary_color * ao_factor;
     // TODO: borders currently do nothing, add render settings uniform and allow toggling borders
-    let final_color = mix(with_lighting, with_lighting, border_factor);
+    let with_borders = mix(with_lighting, with_lighting, border_factor);
+    let final_color = apply_distance_fog(with_borders, input.world_position, camera);
     return vec4<f32>(final_color, 1.0);
 }
 

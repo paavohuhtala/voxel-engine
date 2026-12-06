@@ -27,6 +27,7 @@ use crate::{
     egui::{
         chunk_inspector::{ChunkInspectorState, draw_chunk_inspector_ui},
         egui_instance::EguiInstance,
+        render_settings::draw_render_settings_ui,
         timeline::draw_timeline,
         world_stats::draw_world_stats_ui,
     },
@@ -189,6 +190,11 @@ impl ClientGame {
             );
 
             if let Some(renderer) = &mut self.renderer {
+                draw_render_settings_ui(
+                    &mut renderer.world_renderer.camera.fog,
+                    egui_renderer.ctx(),
+                );
+
                 let resolution = renderer.resolution();
                 draw_chunk_inspector_ui(
                     &mut self.chunk_inspector,

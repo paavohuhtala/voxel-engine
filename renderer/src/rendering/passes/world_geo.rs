@@ -48,16 +48,16 @@ impl WorldGeometryPass {
         buffers: &WorldBuffers,
         texture_manager: &TextureManager,
     ) -> Self {
-        let (camera_bind_group_layout, camera_bind_group) =
-            BindGroupBuilder::new("camera", ShaderStages::VERTEX | ShaderStages::COMPUTE)
-                .uniform(
-                    0,
-                    "Camera uniform buffer",
-                    wgpu::BindingResource::Buffer(
-                        buffers.camera.inner().as_entire_buffer_binding(),
-                    ),
-                )
-                .build(device);
+        let (camera_bind_group_layout, camera_bind_group) = BindGroupBuilder::new(
+            "camera",
+            ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+        )
+        .uniform(
+            0,
+            "Camera uniform buffer",
+            wgpu::BindingResource::Buffer(buffers.camera.inner().as_entire_buffer_binding()),
+        )
+        .build(device);
 
         let (chunks_bind_group_layout, chunks_bind_group) =
             BindGroupBuilder::new("chunks", ShaderStages::VERTEX | ShaderStages::COMPUTE)

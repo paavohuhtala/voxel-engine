@@ -13,4 +13,11 @@ struct Camera {
     camera_position: vec4<f32>,
     sun_direction: vec4<f32>,
     flags: vec4<u32>,
+    fog: Fog,
+}
+
+struct Fog {
+    start_distance: f32,
+    end_distance: f32,
+    _padding: vec2<f32>,
 }
