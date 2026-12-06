@@ -412,13 +412,17 @@ impl WorldRenderer {
     /// Applies chunk loader events. This is the only place where chunk render states are dropped (see `IChunkRenderState`).
     #[profiling::function]
     pub fn sync_with_world(&mut self, world: &RenderWorld) {
+        let mut command_buffers = Vec::new();
+        let mut staging_buffers = Vec::new();
+        // Copies to these may be in `command_buffers`, so they are dropped after the submit.
+        let mut removed_render_states = Vec::new();
+
         for message in world.chunk_loader.event_receiver.try_iter() {
             match message {
                 ChunkLoaderEvent::ChunkMeshesReady(chunk_mesh_updates, flush_result) => {
-                    // Submit the copies before any render state in this event is dropped.
-                    if let Some(result) = flush_result {
-                        let (command_buffer, _staging_buffer) = result;
-                        self.queue.submit(Some(command_buffer));
+                    if let Some((command_buffer, staging_buffer)) = flush_result {
+                        command_buffers.push(command_buffer);
+                        staging_buffers.extend(staging_buffer);
                     }
 
                     for update in chunk_mesh_updates {
@@ -429,12 +433,13 @@ impl WorldRenderer {
                             ChunkState::ReadyEmpty
                         };
 
-                        // If the chunk was unloaded, the transition fails and the render state is dropped.
+                        // If the chunk was unloaded, the transition fails and the render state is removed.
                         // If it succeeds, the chunk's unload event comes after this one.
                         if !update
                             .handle
                             .try_transition(ChunkState::WaitingForRendererFlush, target_state)
                         {
+                            removed_render_states.extend(update.render_state);
                             continue;
                         }
                         PIPELINE_LATENCIES
@@ -447,15 +452,23 @@ impl WorldRenderer {
                     }
                 }
                 ChunkLoaderEvent::ChunksUnloaded(positions) => {
-                    for pos in positions {
-                        self.chunk_render_states.remove(&pos);
-                    }
+                    removed_render_states.extend(
+                        positions
+                            .iter()
+                            .filter_map(|pos| self.chunk_render_states.remove(pos)),
+                    );
                 }
                 ChunkLoaderEvent::WorldReset => {
-                    self.chunk_render_states.clear();
+                    removed_render_states.extend(self.chunk_render_states.drain().map(|(_, s)| s));
                 }
             }
         }
+
+        if !command_buffers.is_empty() {
+            self.queue.submit(command_buffers);
+        }
+        drop(staging_buffers);
+        drop(removed_render_states);
     }
 
     pub fn resize(&mut self, size: Resolution) {

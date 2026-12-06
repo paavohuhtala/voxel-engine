@@ -853,18 +853,12 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
 
         let Some(input) = input else {
             // The chunk doesn't need a mesh, since it's either empty or fully occluded.
-            // Mark it as ready-empty and enqueue for renderer flush.
             PIPELINE_COUNTERS.record_meshing(start.elapsed(), true);
             if chunk.try_transition(ChunkState::Meshing, ChunkState::WaitingForRendererFlush) {
-                self.loader_event_sender
-                    .send(ChunkLoaderEvent::ChunkMeshesReady(
-                        vec![ChunkMeshUpdate {
-                            handle: chunk,
-                            render_state: None,
-                        }],
-                        None,
-                    ))
-                    .unwrap();
+                self.pending_chunks.push(ChunkMeshUpdate {
+                    handle: chunk,
+                    render_state: None,
+                });
             }
             return;
         };
@@ -894,12 +888,10 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
         );
 
         let pending_meshes = std::mem::take(&mut self.pending_chunks);
-        let results = self.render_context.flush();
+        let has_uploads = pending_meshes.iter().any(|m| m.render_state.is_some());
+        let results = has_uploads.then(|| self.render_context.flush());
         self.loader_event_sender
-            .send(ChunkLoaderEvent::ChunkMeshesReady(
-                pending_meshes,
-                Some(results),
-            ))
+            .send(ChunkLoaderEvent::ChunkMeshesReady(pending_meshes, results))
             .unwrap();
 
         self.last_flush = Instant::now();
@@ -908,16 +900,6 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
     pub fn process_jobs(&mut self) {
         loop {
             if let Some(QueuedJob { job, queued_at }) = self.job_queue.pop() {
-                let position = match &job {
-                    ChunkLoaderJob::GenerateChunk(chunk) => chunk.pos,
-                    ChunkLoaderJob::GenerateMesh(chunk) => chunk.pos,
-                };
-
-                // Verify the chunk still exists
-                if !self.chunk_access.exists(position) {
-                    continue;
-                }
-
                 match job {
                     ChunkLoaderJob::GenerateChunk(chunk) => {
                         self.generate_chunk(chunk, queued_at);
