@@ -146,8 +146,7 @@ impl PackedChunk {
         self.data = vec![0u64; u64_count].into_boxed_slice();
 
         // If we had data, we need to copy it over
-        if old_bits > 0 {
-            let old_voxels_per_u64 = 64 / old_bits;
+        if let Some(old_voxels_per_u64) = 64usize.checked_div(old_bits) {
             let old_mask = (1u64 << old_bits) - 1;
 
             for i in 0..CHUNK_VOLUME {
@@ -216,7 +215,7 @@ impl PackedChunk {
 
     pub fn iter_voxels(&self) -> impl Iterator<Item = (LocalPos, Voxel)> + '_ {
         let bits = self.bits_per_voxel as usize;
-        let voxels_per_u64 = if bits == 0 { usize::MAX } else { 64 / bits };
+        let voxels_per_u64 = 64usize.checked_div(bits).unwrap_or(usize::MAX);
         let mask = self.bit_mask;
 
         let mut u64_index = 0;

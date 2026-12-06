@@ -55,7 +55,7 @@ where
             let config = current_clone.read().unwrap();
 
             if !config.is_valid() {
-                warn!("Attempted to write invalid config to {:?}", &path_clone);
+                warn!("Attempted to write invalid config to {:?}", path_clone);
                 return;
             }
 
@@ -86,7 +86,7 @@ where
             }
 
             let config: T = ron::from_str(&config_data)
-                .with_context(|| format!("Failed to parse config from {:?}", &self.path))?;
+                .with_context(|| format!("Failed to parse config from {:?}", self.path))?;
             // TODO: Handle invalid config gracefully
             self.current.write().unwrap().clone_from(&config);
         } else {
