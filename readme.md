@@ -10,14 +10,13 @@ Some code has been borrowed/reused from my other Rust projects (primarily [demog
 
 - Voxel world composed of 16x16x16 chunks
   - Fairly efficient palette-based storage, inspired by [Minecraft's NBT format](https://minecraft.wiki/w/Chunk_format)
-- Each chunk is converted to a mesh using [greedy meshing](https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/)
+- Each chunk is converted to a list of faces using [greedy meshing](https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/)
 - GPU driven rendering
-  - One mesh per chunk
-    - Efficient mesh data: 8 bytes per vertex (position, texture, ambient occlusion) and 16-bit indices
-  - Chunk pre-sorting (front-to-back) to minimize overdraw
-  - One CPU-side draw call per frame for the entire world
+  - Faces are rendered as instanced quads, expanded in the vertex shader
+    - Efficient face data: 6 bytes per face (position, size, direction, texture, ambient occlusion)
+  - One CPU-side draw call per frame for the entire world (multi-draw indirect)
   - Frustum culling & draw command generation using compute shaders
-  - Mesh vertices & indices stored in GPU buffers, managed by custom memory allocators
+  - Face data stored in GPU buffers, managed by custom memory allocators
     - `GpuHeap<T>` for variable sized data
     - `GpuPool<T>` for fixed sized data
 - World textures are rendered with sharp pixels (like in Minecraft), while still supporting mipmapping & anisotropic filtering
