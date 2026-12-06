@@ -11,7 +11,7 @@ log = "0.4.29"
 winit = "0.30.13"
 profiling = "1.0.17"
 bytemuck = "1.24.0"
-glam = { version = "0.30.9", features = ["serde", "bytemuck"] }
+glam = { version = "0.33.12", features = ["serde", "bytemuck"] }
 image = { version = "0.25.9", default-features = false, features = [
     "png",
     "jpeg",

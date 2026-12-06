@@ -58,10 +58,14 @@ impl Camera {
     }
 
     fn get_projection_matrix(&self, resolution: Vec2) -> Mat4 {
-        Mat4::perspective_infinite_reverse_lh(45.0, resolution.x / resolution.y, 0.1)
+        glam::camera::lh::proj::directx::perspective_infinite_reverse(
+            45.0,
+            resolution.x / resolution.y,
+            0.1,
+        )
     }
 
     fn get_view_matrix(&self) -> Mat4 {
-        Mat4::look_at_lh(self.eye, self.target, self.up)
+        glam::camera::lh::view::look_at_mat4(self.eye, self.target, self.up)
     }
 }

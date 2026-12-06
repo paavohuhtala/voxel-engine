@@ -6,3 +6,4 @@ pub mod frustum;
 pub mod local_vec;
 pub mod plane;
 pub mod rectangle;
+pub mod spline;

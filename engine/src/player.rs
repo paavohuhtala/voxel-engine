@@ -1,7 +1,9 @@
+use crate::{
+    camera::Camera,
+    game_loop::GameLoopTime,
+    math::spline::{Interpolation, Key, Spline},
+};
 use glam::Vec3;
-use splines::{Interpolation, Key, Spline};
-
-use crate::{camera::Camera, game_loop::GameLoopTime};
 
 #[allow(unused)]
 enum CameraMode {
@@ -15,7 +17,7 @@ pub struct Player {
 
     pub camera_progress: f32,
     pub camera_angle: f32,
-    camera_path: Spline<f32, Vec3>,
+    camera_path: Spline<Vec3>,
     camera_mode: CameraMode,
     pub should_move_camera: bool,
 }

@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 
-use glam::Vec3;
-use parry3d::math::Point;
+use glam::{IVec3, Vec3};
 use rapier3d::prelude::{
     CCDSolver, Collider, ColliderBuilder, ColliderHandle, ColliderSet, DefaultBroadPhase,
     ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase,
-    PhysicsPipeline, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
+    PhysicsPipeline, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SoftBodySet,
 };
 
 use crate::voxels::{chunk::ChunkData, coord::ChunkPos};
@@ -24,6 +23,7 @@ pub struct PhysicsWorld {
     narrow_phase: NarrowPhase,
     impulse_joint_set: ImpulseJointSet,
     multibody_joint_set: MultibodyJointSet,
+    soft_body_set: SoftBodySet,
     ccd_solver: CCDSolver,
     physics_hooks: (),
     event_handler: (),
@@ -54,6 +54,7 @@ impl PhysicsWorld {
             narrow_phase: NarrowPhase::new(),
             impulse_joint_set: ImpulseJointSet::new(),
             multibody_joint_set: MultibodyJointSet::new(),
+            soft_body_set: SoftBodySet::new(),
             ccd_solver: CCDSolver::new(),
             physics_hooks: (),
             event_handler: (),
@@ -62,7 +63,7 @@ impl PhysicsWorld {
 
     pub fn spawn_debug_ball(&mut self) {
         let rigid_body = RigidBodyBuilder::dynamic()
-            .translation(Vec3::new(0.0, 32.0, 0.0).into())
+            .translation(Vec3::new(0.0, 32.0, 0.0))
             .build();
         let collider = ColliderBuilder::ball(0.5).restitution(0.7).build();
 
@@ -89,7 +90,7 @@ impl PhysicsWorld {
         self.integration_parameters.dt = delta_time;
 
         self.physics_pipeline.step(
-            &self.gravity.into(),
+            self.gravity,
             &self.integration_parameters,
             &mut self.island_manager,
             &mut self.broad_phase,
@@ -98,6 +99,7 @@ impl PhysicsWorld {
             &mut self.colliders,
             &mut self.impulse_joint_set,
             &mut self.multibody_joint_set,
+            &mut self.soft_body_set,
             &mut self.ccd_solver,
             &self.physics_hooks,
             &self.event_handler,
@@ -108,16 +110,16 @@ impl PhysicsWorld {
 fn create_chunk_collider(chunk_pos: ChunkPos, chunk: &ChunkData) -> Collider {
     let points = chunk
         .iter_voxels()
-        .filter_map(|(local_pos, voxel)| -> Option<Point<i32>> {
+        .filter_map(|(local_pos, voxel)| -> Option<IVec3> {
             if voxel.is_solid() {
-                Some(local_pos.0.as_ivec3().into())
+                Some(local_pos.0.as_ivec3())
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
 
-    ColliderBuilder::voxels(Vec3::splat(1.0).into(), &points)
-        .translation(chunk_pos.origin().0.as_vec3().into())
+    ColliderBuilder::voxels(Vec3::splat(1.0), &points)
+        .translation(chunk_pos.origin().0.as_vec3())
         .build()
 }

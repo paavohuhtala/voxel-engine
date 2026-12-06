@@ -89,16 +89,20 @@ impl Frustum {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::{Mat4, Vec3};
+    use glam::Vec3;
 
     #[test]
     fn test_frustum_intersection() {
-        let view = Mat4::look_at_lh(
+        let view = glam::camera::lh::view::look_at_mat4(
             Vec3::new(0.0, 0.0, -5.0), // Eye
             Vec3::new(0.0, 0.0, 0.0),  // Center
             Vec3::new(0.0, 1.0, 0.0),  // Up
         );
-        let projection = Mat4::perspective_infinite_reverse_lh(90.0_f32.to_radians(), 1.0, 0.1);
+        let projection = glam::camera::lh::proj::directx::perspective_infinite_reverse(
+            90.0_f32.to_radians(),
+            1.0,
+            0.1,
+        );
         let view_projection = projection * view;
         let frustum = Frustum::from_inverse_view_projection(&view_projection);
 
