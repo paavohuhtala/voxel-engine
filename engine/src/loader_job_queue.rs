@@ -13,9 +13,8 @@ use crate::{
 
 const JOB_TYPE_COUNT: usize = 2;
 
-/// Chunks within this angle of the view direction count as in view (cosine of about 60°).
-/// The margin around the field of view covers turning while the job waits in the queue.
-const VIEW_CONE_COS: f32 = 0.5;
+/// Added to the camera's field of view (half-angle of the screen diagonal) to cover turning while a job waits in the queue.
+const VIEW_CONE_MARGIN_RADIANS: f32 = 15.0 * std::f32::consts::PI / 180.0;
 /// How much further away a chunk directly behind the camera counts as, compared to one in view.
 const BEHIND_FACTOR: f32 = 2.0;
 /// A popped job is moved to a later bucket if its rank has grown by more than this since it was queued.
@@ -50,13 +49,24 @@ pub struct JobPriority {
 pub struct Viewpoint {
     eye: Vec3,
     forward: Vec3,
+    /// Cosine of the view cone's half-angle: the field of view plus a margin.
+    view_cone_cos: f32,
 }
 
 impl Viewpoint {
     pub fn from_camera(camera: &Camera) -> Self {
+        // A perspective projection scales x and y by 1 / tan(half the field of view) on each axis.
+        let tan_half_x = 1.0 / camera.projection_matrix.x_axis.x;
+        let tan_half_y = 1.0 / camera.projection_matrix.y_axis.y;
+        let half_diagonal = (tan_half_x * tan_half_x + tan_half_y * tan_half_y)
+            .sqrt()
+            .atan();
+        let half_angle = (half_diagonal + VIEW_CONE_MARGIN_RADIANS).min(std::f32::consts::PI);
+
         Viewpoint {
             eye: camera.eye,
             forward: (camera.target - camera.eye).normalize_or_zero(),
+            view_cone_cos: half_angle.cos(),
         }
     }
 
@@ -66,7 +76,8 @@ impl Viewpoint {
         let distance = to_chunk.length() / CHUNK_SIZE as f32;
         let cos = to_chunk.normalize_or_zero().dot(self.forward);
         // 1 inside the view cone, rising linearly to BEHIND_FACTOR directly behind the camera.
-        let outside_view = (VIEW_CONE_COS - cos).max(0.0) / (VIEW_CONE_COS + 1.0);
+        let outside_view =
+            (self.view_cone_cos - cos).max(0.0) / (self.view_cone_cos + 1.0).max(f32::EPSILON);
         let factor = 1.0 + outside_view * (BEHIND_FACTOR - 1.0);
         (distance * factor) as u32
     }
