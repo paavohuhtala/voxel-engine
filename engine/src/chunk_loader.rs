@@ -12,7 +12,7 @@ use crate::{
     assets::blocks::BlockDatabaseSlim,
     camera::Camera,
     limits::{LOAD_DISTANCE, UNLOAD_DISTANCE},
-    loader_job_queue::{JobPriority, JobType, LoaderJobQueue},
+    loader_job_queue::{JobPriority, JobType, LoaderJobQueue, QueuedJob},
     mesh_generation::{
         chunk_mesh_generator_input::{
             ChunkMeshGeneratorInput, MeshGeneratorInputError, MeshGeneratorWarning,
@@ -28,6 +28,7 @@ use crate::{
         face::Face,
     },
     world::WorldChunks,
+    world_stats::{PIPELINE_COUNTERS, PIPELINE_LATENCIES},
     worldgen::WorldGenerator,
 };
 
@@ -129,6 +130,7 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         neighbor_mask
     }
 
+    #[profiling::function]
     fn create_mesh_input(
         &self,
         pos: ChunkPos,
@@ -136,6 +138,7 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         ChunkMeshGeneratorInput::try_from_map(self, pos)
     }
 
+    #[profiling::function]
     fn insert_chunk_data_and_update_neighbor_masks(
         &self,
         chunk: &ChunkHandle,
@@ -191,6 +194,7 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         true
     }
 
+    #[profiling::function]
     fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<UnloadedChunk<T>> {
         let mut removed = Vec::new();
 
@@ -223,6 +227,7 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         removed
     }
 
+    #[profiling::function]
     fn unload_chunks_outside_distance(
         &self,
         center: ChunkPos,
@@ -262,6 +267,7 @@ impl<T: IChunkRenderState> WorldAccess<T> for WorldChunks<T> {
         removed
     }
 
+    #[profiling::function]
     fn clear_all_chunks(&self) -> Vec<T> {
         // Mark all chunks as unloaded first so any outstanding handles quickly stop doing work.
         let mut render_states = Vec::new();
@@ -543,6 +549,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
     }
 
     // When the camera moves (and on startup), we need to potentially load/unload chunks
+    #[profiling::function]
     fn on_camera_moved(&mut self) {
         let current_chunk_pos = {
             let camera = self.camera.read().unwrap();
@@ -799,24 +806,36 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
         }
     }
 
-    fn generate_chunk(&mut self, chunk: ChunkHandle) {
+    #[profiling::function]
+    fn generate_chunk(&mut self, chunk: ChunkHandle, queued_at: Instant) {
         if !chunk.try_transition(ChunkState::InGenerationQueue, ChunkState::Generating) {
             // Chunk has likely been unloaded while in the generation queue, ignore
             return;
         }
+        PIPELINE_LATENCIES
+            .generation_queue_wait
+            .record(queued_at.elapsed());
 
+        let start = Instant::now();
         let data = self.world_generator.generate_chunk(chunk.pos);
+        PIPELINE_COUNTERS.record_generation(start.elapsed());
+
         let _ = self
             .chunk_access
             .insert_chunk_data_and_update_neighbor_masks(&chunk, data, &self.event_sender);
     }
 
-    fn generate_mesh(&mut self, chunk: ChunkHandle) {
+    #[profiling::function]
+    fn generate_mesh(&mut self, chunk: ChunkHandle, queued_at: Instant) {
         if !chunk.try_transition(ChunkState::InMeshingQueue, ChunkState::Meshing) {
             // Chunk has likely been unloaded while in the meshing queue, ignore
             return;
         }
+        PIPELINE_LATENCIES
+            .meshing_queue_wait
+            .record(queued_at.elapsed());
 
+        let start = Instant::now();
         let input = match self.chunk_access.create_mesh_input(chunk.pos) {
             Ok(input) => input,
             Err(err) => {
@@ -857,6 +876,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
         let Some(input) = input else {
             // The chunk doesn't need a mesh, since it's either empty or fully occluded.
             // Mark it as ready-empty and enqueue for renderer flush.
+            PIPELINE_COUNTERS.record_meshing(start.elapsed(), true);
             if chunk.try_transition(ChunkState::Meshing, ChunkState::WaitingForRendererFlush) {
                 self.loader_event_sender
                     .send(ChunkLoaderEvent::ChunkMeshesReady(
@@ -872,7 +892,11 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
         };
 
         let mesh_data = self.mesh_generator.generate_mesh(&input);
-        let render_state = T::create_and_upload_mesh(&mut self.render_context, mesh_data);
+        let render_state = {
+            profiling::scope!("create_and_upload_mesh");
+            T::create_and_upload_mesh(&mut self.render_context, mesh_data)
+        };
+        PIPELINE_COUNTERS.record_meshing(start.elapsed(), false);
 
         // We can set the state unconditionally, because either the chunk is still in `Meshing` or it has been unloaded.
         // If it was unloaded, `set_state` will ignore it, which is fine.
@@ -884,6 +908,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
         });
     }
 
+    #[profiling::function]
     fn flush_pending(&mut self) {
         log::debug!(
             "Flushing {} pending chunk meshes",
@@ -904,7 +929,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
 
     pub fn process_jobs(&mut self) {
         loop {
-            if let Some(job) = self.job_queue.pop() {
+            if let Some(QueuedJob { job, queued_at }) = self.job_queue.pop() {
                 let position = match &job {
                     ChunkLoaderJob::GenerateChunk(chunk) => chunk.pos,
                     ChunkLoaderJob::GenerateMesh(chunk) => chunk.pos,
@@ -917,10 +942,10 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
 
                 match job {
                     ChunkLoaderJob::GenerateChunk(chunk) => {
-                        self.generate_chunk(chunk);
+                        self.generate_chunk(chunk, queued_at);
                     }
                     ChunkLoaderJob::GenerateMesh(chunk) => {
-                        self.generate_mesh(chunk);
+                        self.generate_mesh(chunk, queued_at);
                     }
                 }
 

@@ -2,8 +2,11 @@ use std::sync::{Arc, RwLock};
 
 use renderer::{renderer_types::RenderWorld, rendering::world_renderer::ChunkRenderContext};
 use winit::{
-    application::ApplicationHandler, event::WindowEvent, event_loop::ActiveEventLoop,
-    window::WindowId,
+    application::ApplicationHandler,
+    dpi::PhysicalSize,
+    event::WindowEvent,
+    event_loop::ActiveEventLoop,
+    window::{WindowAttributes, WindowId},
 };
 
 use engine::{
@@ -12,7 +15,12 @@ use engine::{
     game_loop::{GameLoop, GameLoopConfig, GameLoopResult},
 };
 
-use crate::{client_game::ClientGame, client_types::ClientEngineContext, config::ClientConfig};
+use crate::{
+    benchmark::{BENCHMARK_RESOLUTION, Benchmark, BenchmarkOptions},
+    client_game::ClientGame,
+    client_types::ClientEngineContext,
+    config::ClientConfig,
+};
 
 pub struct Application {
     config: Arc<RwLock<ClientConfig>>,
@@ -27,10 +35,12 @@ impl Application {
     pub fn new(
         engine_context: ClientEngineContext,
         client_config: ConfigManager<ClientConfig>,
+        benchmark_options: Option<BenchmarkOptions>,
         world_creator: RenderWorldCreator,
     ) -> Self {
         let config = client_config.get();
-        let game = ClientGame::new(engine_context, client_config);
+        let benchmark = benchmark_options.map(Benchmark::new);
+        let game = ClientGame::new(engine_context, client_config, benchmark);
         Application {
             config,
             game_loop: GameLoop::new(
@@ -47,7 +57,15 @@ impl Application {
 
 impl ApplicationHandler for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attributes = self.config.read().unwrap().create_window_attributes();
+        let window_attributes = if self.game_loop.game.is_benchmark() {
+            let (width, height) = BENCHMARK_RESOLUTION;
+            WindowAttributes::default()
+                .with_title("Benchmark")
+                .with_inner_size(PhysicalSize::new(width, height))
+                .with_resizable(false)
+        } else {
+            self.config.read().unwrap().create_window_attributes()
+        };
         let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
         self.game_loop.game.on_resumed(window);
         let world_creator = self

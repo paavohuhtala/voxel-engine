@@ -24,6 +24,7 @@ use engine::{
         chunk::{ChunkState, IChunkRenderContext, IChunkRenderState},
         coord::ChunkPos,
     },
+    world_stats::PIPELINE_LATENCIES,
 };
 use wgpu::{CommandEncoder, wgt::CommandEncoderDescriptor};
 
@@ -408,6 +409,7 @@ impl WorldRenderer {
     }
 
     /// Applies chunk loader events. This is the only place where chunk render states are dropped (see `IChunkRenderState`).
+    #[profiling::function]
     pub fn sync_with_world(&mut self, world: &RenderWorld) {
         for message in world.chunk_loader.event_receiver.try_iter() {
             match message {
@@ -438,6 +440,9 @@ impl WorldRenderer {
                         {
                             continue;
                         }
+                        PIPELINE_LATENCIES
+                            .chunk_ready
+                            .record(update.handle.created_at.elapsed());
 
                         if let Some(render_state) = update.render_state {
                             self.rendered_chunks

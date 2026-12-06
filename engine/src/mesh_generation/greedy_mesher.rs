@@ -49,6 +49,7 @@ impl GreedyMesher {
         GreedyMesher { block_database }
     }
 
+    #[profiling::function]
     pub fn generate_mesh(&self, input: &ChunkMeshGeneratorInput) -> ChunkMeshData {
         let mut chunk_mesh_data = ChunkMeshData::from_position(input.center_pos);
         const AXES: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];

@@ -51,6 +51,7 @@ impl WorldGenerator for NoiseWorldGenerator {
         }
     }
 
+    #[profiling::function]
     fn generate_chunk(&self, chunk_pos: ChunkPos) -> ChunkData {
         let mut chunk = UnpackedChunk::new();
         let origin_pos = chunk_pos.origin();

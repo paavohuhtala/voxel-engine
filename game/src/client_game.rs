@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use anyhow::Context;
 use egui_wgpu::ScreenDescriptor;
@@ -19,6 +19,7 @@ use engine::{
 };
 
 use crate::{
+    benchmark::Benchmark,
     client_types::ClientEngineContext,
     config::ClientConfig,
     egui::{
@@ -38,6 +39,7 @@ pub struct ClientGame {
     client_config: ConfigManager<ClientConfig>,
     fps_counter: FpsCounter,
     chunk_inspector: ChunkInspectorState,
+    benchmark: Option<Benchmark>,
 }
 
 impl Game for ClientGame {
@@ -52,7 +54,11 @@ impl Game for ClientGame {
     fn update(&mut self, time: &GameLoopTime) -> anyhow::Result<()> {
         // TODO: Re-enable physics when we start using it for something
         // self.ctx.physics.update(time.delta_time_s as f32);
-        self.ctx.player.update(time);
+        if let Some(benchmark) = &mut self.benchmark {
+            benchmark.update_camera(time.delta_time_s, &mut self.ctx.player.camera);
+        } else {
+            self.ctx.player.update(time);
+        }
 
         Ok(())
     }
@@ -84,7 +90,14 @@ impl Game for ClientGame {
         };
 
         if let Some(world) = &self.ctx.world {
+            let sync_start = Instant::now();
             renderer.world_renderer.sync_with_world(world);
+            if let Some(benchmark) = &mut self.benchmark {
+                benchmark.on_frame(sync_start.elapsed(), world, &renderer.world_renderer);
+                if benchmark.is_finished() {
+                    self.should_exit = true;
+                }
+            }
         }
 
         let egui_renderer = &mut self.egui;
@@ -117,16 +130,27 @@ impl ClientGame {
     pub fn new(
         engine_context: ClientEngineContext,
         client_config: ConfigManager<ClientConfig>,
+        benchmark: Option<Benchmark>,
     ) -> Self {
+        let mut ctx = engine_context;
+        if let Some(benchmark) = &benchmark {
+            benchmark.apply_camera(&mut ctx.player.camera);
+        }
+
         ClientGame {
             should_exit: false,
             renderer: None,
             egui: None,
-            ctx: engine_context,
+            ctx,
             client_config,
             fps_counter: FpsCounter::new(),
             chunk_inspector: ChunkInspectorState::default(),
+            benchmark,
         }
+    }
+
+    pub fn is_benchmark(&self) -> bool {
+        self.benchmark.is_some()
     }
 
     pub fn should_exit(&self) -> bool {
@@ -166,6 +190,7 @@ impl ClientGame {
         let mut renderer = pollster::block_on(Renderer::new(
             window.clone(),
             self.ctx.block_database.clone(),
+            self.is_benchmark(),
         ))
         .context("Failed to create the renderer")
         .unwrap();
@@ -181,9 +206,11 @@ impl ClientGame {
     }
 
     pub fn on_window_resized(&mut self, size: Resolution) {
-        self.client_config.update_and_save(|config| {
-            config.window_size = Some((size.width, size.height));
-        });
+        if !self.is_benchmark() {
+            self.client_config.update_and_save(|config| {
+                config.window_size = Some((size.width, size.height));
+            });
+        }
         self.ctx.player.camera.update_matrices(size.to_vec2());
         self.renderer
             .as_mut()
@@ -193,7 +220,7 @@ impl ClientGame {
     }
 
     pub fn on_window_moved(&mut self, position: PhysicalPosition<i32>) {
-        if self.renderer.as_ref().unwrap().is_minimized() {
+        if self.is_benchmark() || self.renderer.as_ref().unwrap().is_minimized() {
             return;
         }
         self.client_config.update_and_save(|config| {

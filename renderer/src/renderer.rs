@@ -44,6 +44,7 @@ impl Renderer {
     pub async fn new(
         window: Arc<Window>,
         block_database: Arc<BlockDatabase>,
+        force_no_vsync: bool,
     ) -> anyhow::Result<Self> {
         let config_manager =
             RendererConfig::create_manager().expect("Failed to create or load renderer config");
@@ -51,7 +52,8 @@ impl Renderer {
 
         let size = window.inner_size();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            flags: InstanceFlags::DEBUG | InstanceFlags::VALIDATION,
+            // Debug and validation layers only in debug builds; they distort release and profiling measurements.
+            flags: InstanceFlags::from_build_config().with_env(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let window_clone = window.clone();
@@ -107,7 +109,7 @@ impl Renderer {
             }
             #[cfg(not(feature = "superluminal"))]
             {
-                if config.enable_vsync {
+                if config.enable_vsync && !force_no_vsync {
                     wgpu::PresentMode::AutoVsync
                 } else {
                     wgpu::PresentMode::AutoNoVsync

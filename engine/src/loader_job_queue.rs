@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use crossbeam::queue::SegQueue;
 use crossbeam_channel::{Receiver, Sender};
 
@@ -26,8 +28,14 @@ pub struct JobPriority {
     pub job_type: JobType,
 }
 
+/// A job and the time it was pushed, for measuring queue wait times.
+pub struct QueuedJob {
+    pub job: ChunkLoaderJob,
+    pub queued_at: Instant,
+}
+
 pub struct LoaderJobQueue {
-    queues: Box<[[SegQueue<ChunkLoaderJob>; JOB_TYPE_COUNT]]>,
+    queues: Box<[[SegQueue<QueuedJob>; JOB_TYPE_COUNT]]>,
     job_available_sender: Sender<()>,
     job_available_receiver: Receiver<()>,
 }
@@ -56,17 +64,22 @@ impl LoaderJobQueue {
     pub fn push(&self, job: ChunkLoaderJob, priority: JobPriority) {
         let max_index = (self.queues.len() - 1) as u32;
         let distance_index = priority.distance_in_chunks.min(max_index) as usize;
-        self.queues[distance_index][priority.job_type.index()].push(job);
+        self.queues[distance_index][priority.job_type.index()].push(QueuedJob {
+            job,
+            queued_at: Instant::now(),
+        });
         let _ = self.job_available_sender.try_send(());
     }
 
     pub fn push_batch(&self, jobs: impl IntoIterator<Item = (ChunkLoaderJob, JobPriority)>) {
         let max_index = (self.queues.len() - 1) as u32;
         let mut pushed_any = false;
+        let queued_at = Instant::now();
 
         for (job, priority) in jobs {
             let distance_index = priority.distance_in_chunks.min(max_index) as usize;
-            self.queues[distance_index][priority.job_type.index()].push(job);
+            self.queues[distance_index][priority.job_type.index()]
+                .push(QueuedJob { job, queued_at });
             pushed_any = true;
         }
 
@@ -75,7 +88,7 @@ impl LoaderJobQueue {
         }
     }
 
-    pub fn pop(&self) -> Option<ChunkLoaderJob> {
+    pub fn pop(&self) -> Option<QueuedJob> {
         for queues_for_distance in self.queues.iter() {
             // Always prefer meshing over generation at the same distance.
             if let Some(job) = queues_for_distance[JobType::Meshing.index()].pop() {

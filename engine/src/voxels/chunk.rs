@@ -5,6 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
+    time::Instant,
 };
 
 use crossbeam::atomic::AtomicCell;
@@ -272,6 +273,7 @@ pub struct Chunk<T: IChunkRenderState = ()> {
     pub state: Arc<AtomicCell<ChunkState>>,
     pub render_state: Option<T>,
     pub neighbor_state: Arc<ChunkNeighborState>,
+    pub created_at: Instant,
 }
 
 #[derive(Clone)]
@@ -279,6 +281,7 @@ pub struct ChunkHandle {
     pub pos: ChunkPos,
     state: Arc<AtomicCell<ChunkState>>,
     pub neighbor_state: Arc<ChunkNeighborState>,
+    pub created_at: Instant,
 }
 
 impl Debug for ChunkHandle {
@@ -382,6 +385,7 @@ impl<T: IChunkRenderState> Chunk<T> {
             state: Arc::new(AtomicCell::new(ChunkState::Initial)),
             render_state: None,
             neighbor_state: Arc::default(),
+            created_at: Instant::now(),
         }
     }
 
@@ -394,6 +398,7 @@ impl<T: IChunkRenderState> Chunk<T> {
             state: Arc::new(AtomicCell::new(ChunkState::Loaded)),
             render_state: None,
             neighbor_state: Arc::default(),
+            created_at: Instant::now(),
         }
     }
 
@@ -432,6 +437,7 @@ impl<T: IChunkRenderState> Chunk<T> {
             pos: self.position,
             state: self.state.clone(),
             neighbor_state: self.neighbor_state.clone(),
+            created_at: self.created_at,
         }
     }
 
