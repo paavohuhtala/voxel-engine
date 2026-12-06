@@ -25,7 +25,7 @@
     ),
     BlockDefinition(
         id: 4,
-        name: "tree",
+        name: "tree_trunk",
         textures: PerFace(
             top: "tree_end.png",
             side: "tree_side.png",
@@ -34,7 +34,7 @@
     ),
     BlockDefinition(
         id: 5,
-        name: "leaves",
+        name: "tree_leaves",
         textures: Single("tree_leaves.png"),
         transparency: Some(AlphaCutout),
     ),

@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
         client_config,
         benchmark_options,
         Box::new(|block_database, render_context| {
-            generate_noise_world(0, block_database, render_context)
+            generate_noise_world(block_database, render_context)
         }),
     );
 

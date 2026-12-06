@@ -325,7 +325,7 @@ impl ChunkLoader {
         let thread = std::thread::Builder::new()
             .name("Chunk loader".to_string())
             .spawn(move || {
-                let world_generator = Arc::from(world_generator);
+                let world_generator: Arc<dyn WorldGenerator> = Arc::from(world_generator);
                 let offsets = generate_desired_chunk_offsets();
 
                 let (camera_shutdown_sender, camera_shutdown_receiver) =
@@ -337,7 +337,7 @@ impl ChunkLoader {
                     worker_event_sender,
                     event_sender.clone(),
                     job_queue.clone(),
-                    world_generator,
+                    world_generator.clone(),
                     block_database,
                     world_access.clone(),
                     render_context,
@@ -356,6 +356,7 @@ impl ChunkLoader {
                             let mut camera_worker = ChunkLoaderCameraWorker {
                                 event_sender,
                                 world_access,
+                                world_generator,
                                 camera_moved_receiver,
                                 desired_generation_offsets: offsets,
                                 job_queue,
@@ -453,6 +454,7 @@ impl ChunkLoader {
 struct ChunkLoaderCameraWorker<T: IChunkRenderState> {
     event_sender: Sender<ChunkLoaderEvent<T>>,
     world_access: Arc<dyn WorldAccess<T>>,
+    world_generator: Arc<dyn WorldGenerator>,
     camera_moved_receiver: Receiver<()>,
     desired_generation_offsets: Vec<IVec3>,
     job_queue: Arc<LoaderJobQueue>,
@@ -627,6 +629,9 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
                 .unwrap();
         }
 
+        self.world_generator
+            .retain_near(current_chunk_pos, UNLOAD_DISTANCE as u32);
+
         // Enqueue new chunks for generation
         self.generation_job_batch.clear();
         let mut total_enqueued = 0usize;
@@ -748,15 +753,6 @@ impl ChunkLoaderWorkerPool {
 pub enum ChunkLoaderJob {
     GenerateChunk(ChunkHandle),
     GenerateMesh(ChunkHandle),
-}
-
-impl ChunkLoaderJob {
-    pub fn chunk_handle(&self) -> &ChunkHandle {
-        match self {
-            ChunkLoaderJob::GenerateChunk(chunk) => chunk,
-            ChunkLoaderJob::GenerateMesh(chunk) => chunk,
-        }
-    }
 }
 
 #[derive(Debug)]

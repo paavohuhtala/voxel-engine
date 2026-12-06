@@ -1,3 +1,4 @@
+mod column;
 mod noise_world_generator;
 mod test_world_generators;
 mod text_generator;

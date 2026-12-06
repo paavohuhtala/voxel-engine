@@ -29,6 +29,8 @@ impl Voxel {
     pub const GRASS: Voxel = Voxel::from_type(1);
     pub const DIRT: Voxel = Voxel::from_type(2);
     pub const GOLD: Voxel = Voxel::from_type(3);
+    pub const TREE_TRUNK: Voxel = Voxel::from_type(4);
+    pub const TREE_LEAVES: Voxel = Voxel::from_type(5);
 
     pub const fn is_transparent(&self) -> bool {
         // TODO: Support other transparent block types

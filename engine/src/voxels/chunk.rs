@@ -389,19 +389,6 @@ impl<T: IChunkRenderState> Chunk<T> {
         }
     }
 
-    pub fn from_data(position: ChunkPos, data: ChunkData) -> Self {
-        CHUNKS_BY_STATE.increment(ChunkState::Loaded);
-
-        Chunk {
-            position,
-            data: Some(data),
-            state: Arc::new(AtomicCell::new(ChunkState::Loaded)),
-            render_state: None,
-            neighbor_state: Arc::default(),
-            created_at: Instant::now(),
-        }
-    }
-
     pub fn set_voxel(&mut self, pos: LocalPos, voxel: Voxel) {
         if let Some(chunk_data) = &mut self.data {
             chunk_data.set_voxel(pos, voxel);

@@ -1,6 +1,6 @@
 use std::ops::{Add, Sub};
 
-use glam::{IVec3, U8Vec3, Vec3};
+use glam::{IVec2, IVec3, U8Vec3, Vec3};
 
 use crate::{
     math::{aabb::AABB, axis::Axis},
@@ -130,6 +130,12 @@ impl ChunkPos {
         let max = min + IVec3::splat(CHUNK_SIZE as i32);
         AABB::new(min.as_vec3(), max.as_vec3())
     }
+
+    /// The column of chunks this chunk belongs to.
+    #[inline(always)]
+    pub fn column(&self) -> ColumnPos {
+        ColumnPos::new(self.0.x, self.0.z)
+    }
 }
 
 impl Sub for ChunkPos {
@@ -153,6 +159,33 @@ impl Add for ChunkPos {
 impl From<IVec3> for ChunkPos {
     fn from(value: IVec3) -> Self {
         ChunkPos(value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Identifies a vertical column of chunks: chunk-space x and z, stored in the vector's `x` and `y`.
+pub struct ColumnPos(pub IVec2);
+
+impl ColumnPos {
+    #[inline(always)]
+    pub fn new(x: i32, z: i32) -> Self {
+        ColumnPos(IVec2 { x, y: z })
+    }
+
+    #[inline(always)]
+    pub fn x(&self) -> i32 {
+        self.0.x
+    }
+
+    #[inline(always)]
+    pub fn z(&self) -> i32 {
+        self.0.y
+    }
+
+    /// World-space x and z of the column's minimum corner.
+    #[inline(always)]
+    pub fn origin(&self) -> IVec2 {
+        self.0 * IVec2::splat(CHUNK_SIZE as i32)
     }
 }
 
