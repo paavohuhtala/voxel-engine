@@ -239,8 +239,10 @@ impl WorldGenerator for ValleyWorldGenerator {
         ChunkData::from(chunk)
     }
 
-    fn retain_near(&self, center: ChunkPos, distance: u32) {
-        self.columns.retain_near(center.column(), distance);
+    fn retain_near(&self, level: u8, center: ColumnPos, distance: u32) {
+        if level == 0 {
+            self.columns.retain_near(center, distance);
+        }
     }
 }
 

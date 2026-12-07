@@ -933,13 +933,16 @@ impl VisibilitySampler {
                         continue;
                     }
 
-                    let ready = chunks.get(&pos).is_some_and(|chunk| {
-                        matches!(
-                            chunk.state.load(),
-                            ChunkState::Ready | ChunkState::ReadyEmpty
-                        )
-                    });
-                    if !ready {
+                    // Missing chunks are outside the terrain's rows, and the rows bordering them are never meshed
+                    let will_be_meshed =
+                        chunks
+                            .get(&pos)
+                            .is_some_and(|chunk| match chunk.state.load() {
+                                ChunkState::Ready | ChunkState::ReadyEmpty => false,
+                                ChunkState::Loaded => chunk.neighbor_state.is_ready_for_meshing(),
+                                _ => true,
+                            });
+                    if will_be_meshed {
                         sample.not_ready += 1;
                         if offset.abs().max_element() <= VISIBLE_NEAR_RADIUS {
                             sample.near_not_ready += 1;

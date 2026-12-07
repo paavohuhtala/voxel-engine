@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::RangeInclusive, sync::Arc};
 
 use glam::{DVec2, IVec2, IVec3, Vec3Swizzles};
 use noise::{NoiseFn, SuperSimplex};
@@ -7,7 +7,7 @@ use crate::{
     assets::blocks::BlockDatabaseSlim,
     voxels::{
         chunk::{CHUNK_SIZE, ChunkData, IChunkRenderState},
-        coord::{ChunkPos, LocalPos},
+        coord::{ChunkPos, ColumnPos, LocalPos},
         unpacked_chunk::UnpackedChunk,
         voxel::Voxel,
     },
@@ -181,6 +181,14 @@ fn place_trees(seed: u32, chunk: &mut UnpackedChunk, chunk_pos: ChunkPos, column
     }
 }
 
+impl NoiseWorldGenerator {
+    fn column(&self, pos: ColumnPos) -> Arc<ColumnData> {
+        self.columns.get_or_generate(pos, || {
+            ColumnData::generate(pos, |world_xz| terrain_height(&self.noise, world_xz))
+        })
+    }
+}
+
 impl WorldGenerator for NoiseWorldGenerator {
     fn new(seed: u32) -> Self {
         Self {
@@ -192,10 +200,7 @@ impl WorldGenerator for NoiseWorldGenerator {
 
     #[profiling::function]
     fn generate_chunk(&self, chunk_pos: ChunkPos) -> ChunkData {
-        let column_pos = chunk_pos.column();
-        let column = self.columns.get_or_generate(column_pos, || {
-            ColumnData::generate(column_pos, |world_xz| terrain_height(&self.noise, world_xz))
-        });
+        let column = self.column(chunk_pos.column());
 
         let min_y = chunk_pos.origin().0.y;
         let max_y = min_y + CHUNK_SIZE as i32 - 1;
@@ -237,8 +242,21 @@ impl WorldGenerator for NoiseWorldGenerator {
         ChunkData::from(chunk)
     }
 
-    fn retain_near(&self, center: ChunkPos, distance: u32) {
-        self.columns.retain_near(center.column(), distance);
+    fn column_chunk_range(&self, column_pos: ColumnPos, level: u8) -> Option<RangeInclusive<i32>> {
+        if level > 0 {
+            return None;
+        }
+        let column = self.column(column_pos);
+        // The padded heights cover the neighboring columns' edges, so side faces are included
+        let lowest = column.min_height.div_euclid(CHUNK_SIZE as i32);
+        let highest = (column.max_height + TREE_TOP_ABOVE_GROUND).div_euclid(CHUNK_SIZE as i32);
+        Some(lowest..=highest)
+    }
+
+    fn retain_near(&self, level: u8, center: ColumnPos, distance: u32) {
+        if level == 0 {
+            self.columns.retain_near(center, distance);
+        }
     }
 }
 

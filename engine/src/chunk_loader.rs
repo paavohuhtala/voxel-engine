@@ -1,4 +1,6 @@
 use std::{
+    collections::HashMap,
+    ops::RangeInclusive,
     sync::{Arc, RwLock},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -6,6 +8,7 @@ use std::{
 
 use crossbeam::atomic::AtomicCell;
 use crossbeam_channel::{Receiver, Sender, select};
+use rayon::prelude::*;
 
 use crate::{
     assets::blocks::BlockDatabaseSlim,
@@ -22,8 +25,7 @@ use crate::{
         chunk::{
             Chunk, ChunkData, ChunkHandle, ChunkState, IChunkRenderContext, IChunkRenderState,
         },
-        chunk_box::ChunkBox,
-        coord::ChunkPos,
+        coord::{ChunkPos, ColumnPos},
         face::Face,
     },
     world::WorldChunks,
@@ -284,6 +286,7 @@ impl ChunkLoader {
                         viewpoint,
 
                         previous_chunk_pos: None,
+                        column_chunk_ranges: HashMap::default(),
                         unload_batch: Vec::new(),
                         generation_job_batch: Vec::new(),
                     };
@@ -315,12 +318,16 @@ struct ChunkLoaderCameraWorker<T: IChunkRenderState> {
     viewpoint: Arc<SharedViewpoint>,
 
     previous_chunk_pos: Option<ChunkPos>,
+    /// The generator's chunk row range for each column within the unload distance that has been in the load distance.
+    column_chunk_ranges: HashMap<ColumnPos, Option<RangeInclusive<i32>>, ahash::RandomState>,
     unload_batch: Vec<ChunkPos>,
     generation_job_batch: Vec<(ChunkLoaderJob, JobPriority)>,
 }
 
 impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
     const MAX_GENERATION_JOB_BATCH: usize = 16 * 1024;
+    /// New columns are processed nearest first in batches, so generating near chunks doesn't wait for every column's range.
+    const NEW_COLUMN_BATCH: usize = 1024;
 
     fn flush_generation_jobs(&mut self, total_enqueued: &mut usize, batches: &mut usize) {
         if self.generation_job_batch.is_empty() {
@@ -375,8 +382,32 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
         }
     }
 
-    /// Loads the chunks that entered the load box and unloads those that left the unload box.
-    /// The unload box is larger, so a camera moving back and forth across a chunk boundary doesn't thrash.
+    /// Chunk rows of `column` to keep loaded: the generator's range plus a row above and below as meshing
+    /// neighbors, or `camera_radius` rows around `camera_y` if the generator gives none.
+    /// `None` if the column's range isn't known yet.
+    fn column_rows(
+        &self,
+        column: ColumnPos,
+        camera_y: i32,
+        camera_radius: i32,
+    ) -> Option<RangeInclusive<i32>> {
+        let range = self.column_chunk_ranges.get(&column)?;
+        Some(match range {
+            Some(range) => range.start() - 1..=range.end() + 1,
+            None => camera_y - camera_radius..=camera_y + camera_radius,
+        })
+    }
+
+    fn load_rows(&self, column: ColumnPos, camera_y: i32) -> Option<RangeInclusive<i32>> {
+        self.column_rows(column, camera_y, VERTICAL_LOAD_DISTANCE)
+    }
+
+    fn unload_rows(&self, column: ColumnPos, camera_y: i32) -> Option<RangeInclusive<i32>> {
+        self.column_rows(column, camera_y, VERTICAL_UNLOAD_DISTANCE)
+    }
+
+    /// Loads the chunks that entered the load distance and unloads those that left the unload distance.
+    /// The unload distance is larger, so a camera moving back and forth across a chunk boundary doesn't thrash.
     #[profiling::function]
     fn on_camera_moved(&mut self) {
         let (viewpoint, current_chunk_pos) = {
@@ -389,19 +420,15 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
             return;
         }
         let previous_chunk_pos = self.previous_chunk_pos.replace(current_chunk_pos);
+        let current_column = current_chunk_pos.column();
 
-        let current_load_box = load_box(current_chunk_pos);
-        let current_unload_box = unload_box(current_chunk_pos);
-        let previous_load_box = match previous_chunk_pos {
-            Some(previous) if current_unload_box.intersects(&unload_box(previous)) => {
-                self.unload_batch.clear();
-                unload_box(previous)
-                    .for_each_not_in(&current_unload_box, |pos| self.unload_batch.push(pos));
-                let unloaded = self.world_access.unload_chunks(&self.unload_batch);
-                self.event_sender
-                    .send(ChunkLoaderEvent::ChunksUnloaded(unloaded))
-                    .unwrap();
-                Some(load_box(previous))
+        let previous_chunk_pos = match previous_chunk_pos {
+            Some(previous)
+                if column_distance(previous.column(), current_column)
+                    <= 2 * UNLOAD_DISTANCE as u32 =>
+            {
+                self.unload_rows_outside(previous, current_chunk_pos);
+                Some(previous)
             }
             Some(previous) => {
                 let removed_jobs = self.job_queue.clear();
@@ -419,20 +446,59 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
             None => None,
         };
 
+        self.column_chunk_ranges
+            .retain(|column, _| column_distance(*column, current_column) <= UNLOAD_DISTANCE as u32);
         self.world_generator
-            .retain_near(current_chunk_pos, UNLOAD_DISTANCE as u32);
+            .retain_near(0, current_column, UNLOAD_DISTANCE as u32);
 
         self.generation_job_batch.clear();
         let mut total_enqueued = 0usize;
         let mut batches = 0usize;
-        let mut enqueue = |this: &mut Self, pos| {
-            this.enqueue_generation(pos, &viewpoint, &mut total_enqueued, &mut batches)
-        };
-        match previous_load_box {
-            Some(previous_load_box) => {
-                current_load_box.for_each_not_in(&previous_load_box, |pos| enqueue(self, pos))
+
+        let mut new_columns = Vec::new();
+        for_each_column_around(current_column, LOAD_DISTANCE, |column| {
+            let Some(rows) = self.load_rows(column, current_chunk_pos.y()) else {
+                new_columns.push(column);
+                return;
+            };
+            let previous_rows = previous_chunk_pos
+                .filter(|previous| {
+                    column_distance(column, previous.column()) <= LOAD_DISTANCE as u32
+                })
+                .and_then(|previous| self.load_rows(column, previous.y()));
+            for y in rows {
+                if !previous_rows
+                    .as_ref()
+                    .is_some_and(|previous| previous.contains(&y))
+                {
+                    self.enqueue_generation(
+                        ChunkPos::new(column.x(), y, column.z()),
+                        &viewpoint,
+                        &mut total_enqueued,
+                        &mut batches,
+                    );
+                }
             }
-            None => current_load_box.for_each(|pos| enqueue(self, pos)),
+        });
+
+        new_columns.sort_unstable_by_key(|column| column_distance(*column, current_column));
+        for batch in new_columns.chunks(Self::NEW_COLUMN_BATCH) {
+            let ranges: Vec<_> = batch
+                .par_iter()
+                .map(|&column| (column, self.world_generator.column_chunk_range(column, 0)))
+                .collect();
+            for (column, range) in ranges {
+                self.column_chunk_ranges.insert(column, range);
+                for y in self.load_rows(column, current_chunk_pos.y()).unwrap() {
+                    self.enqueue_generation(
+                        ChunkPos::new(column.x(), y, column.z()),
+                        &viewpoint,
+                        &mut total_enqueued,
+                        &mut batches,
+                    );
+                }
+            }
+            self.flush_generation_jobs(&mut total_enqueued, &mut batches);
         }
         self.flush_generation_jobs(&mut total_enqueued, &mut batches);
 
@@ -444,14 +510,42 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
             );
         }
     }
+
+    fn unload_rows_outside(&mut self, previous: ChunkPos, current: ChunkPos) {
+        self.unload_batch.clear();
+        let mut unload_batch = std::mem::take(&mut self.unload_batch);
+        for_each_column_around(previous.column(), UNLOAD_DISTANCE, |column| {
+            let Some(rows) = self.unload_rows(column, previous.y()) else {
+                return;
+            };
+            let kept_rows = (column_distance(column, current.column()) <= UNLOAD_DISTANCE as u32)
+                .then(|| self.unload_rows(column, current.y()))
+                .flatten();
+            for y in rows {
+                if !kept_rows.as_ref().is_some_and(|kept| kept.contains(&y)) {
+                    unload_batch.push(ChunkPos::new(column.x(), y, column.z()));
+                }
+            }
+        });
+
+        let unloaded = self.world_access.unload_chunks(&unload_batch);
+        self.unload_batch = unload_batch;
+        self.event_sender
+            .send(ChunkLoaderEvent::ChunksUnloaded(unloaded))
+            .unwrap();
+    }
 }
 
-fn load_box(center: ChunkPos) -> ChunkBox {
-    ChunkBox::around(center, LOAD_DISTANCE, VERTICAL_LOAD_DISTANCE)
+fn column_distance(a: ColumnPos, b: ColumnPos) -> u32 {
+    a.0.chebyshev_distance(b.0)
 }
 
-fn unload_box(center: ChunkPos) -> ChunkBox {
-    ChunkBox::around(center, UNLOAD_DISTANCE, VERTICAL_UNLOAD_DISTANCE)
+fn for_each_column_around(center: ColumnPos, radius: i32, mut f: impl FnMut(ColumnPos)) {
+    for x in center.x() - radius..=center.x() + radius {
+        for z in center.z() - radius..=center.z() + radius {
+            f(ColumnPos::new(x, z));
+        }
+    }
 }
 
 struct ChunkLoaderWorkerPool;
