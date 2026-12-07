@@ -31,6 +31,13 @@ impl Voxel {
     pub const GOLD: Voxel = Voxel::from_type(3);
     pub const TREE_TRUNK: Voxel = Voxel::from_type(4);
     pub const TREE_LEAVES: Voxel = Voxel::from_type(5);
+    pub const STONE: Voxel = Voxel::from_type(6);
+    pub const MOUNTAIN_ROCK: Voxel = Voxel::from_type(7);
+    pub const GRAVEL: Voxel = Voxel::from_type(8);
+    pub const SNOW: Voxel = Voxel::from_type(9);
+    pub const SNOWY_GRASS: Voxel = Voxel::from_type(10);
+    pub const WATER: Voxel = Voxel::from_type(11);
+    pub const SAND: Voxel = Voxel::from_type(12);
 
     pub const fn block_type_id(&self) -> BlockTypeId {
         BlockTypeId(self.block_type())

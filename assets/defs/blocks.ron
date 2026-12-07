@@ -38,4 +38,43 @@
         textures: Single("tree_leaves.png"),
         transparency: Some(AlphaCutout),
     ),
+    BlockDefinition(
+        id: 6,
+        name: "stone",
+        textures: Single("stone.png"),
+    ),
+    BlockDefinition(
+        id: 7,
+        name: "mountain_rock",
+        textures: Single("mountain_rock.png"),
+    ),
+    BlockDefinition(
+        id: 8,
+        name: "gravel",
+        textures: Single("gravel.png"),
+    ),
+    BlockDefinition(
+        id: 9,
+        name: "snow",
+        textures: Single("snow.png"),
+    ),
+    BlockDefinition(
+        id: 10,
+        name: "snowy_grass",
+        textures: PerFace(
+            top: "snow.png",
+            side: "grass_snow_side.png",
+            bottom: "dirt.png",
+        ),
+    ),
+    BlockDefinition(
+        id: 11,
+        name: "water",
+        textures: Single("water.png"),
+    ),
+    BlockDefinition(
+        id: 12,
+        name: "sand",
+        textures: Single("sand.png"),
+    ),
 ]

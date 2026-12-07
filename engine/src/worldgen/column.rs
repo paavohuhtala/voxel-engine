@@ -60,19 +60,22 @@ impl ColumnData {
 }
 
 /// Column data shared between loader workers, generated on first use.
-#[derive(Default)]
-pub struct ColumnCache {
-    columns: DashMap<ColumnPos, Arc<OnceLock<Arc<ColumnData>>>, ahash::RandomState>,
+pub struct ColumnCache<T = ColumnData> {
+    columns: DashMap<ColumnPos, Arc<OnceLock<Arc<T>>>, ahash::RandomState>,
 }
 
-impl ColumnCache {
+impl<T> Default for ColumnCache<T> {
+    fn default() -> Self {
+        Self {
+            columns: DashMap::default(),
+        }
+    }
+}
+
+impl<T> ColumnCache<T> {
     /// Returns the column at `pos`, generating it with `init` if needed.
     /// Concurrent callers for the same column wait for one generation instead of repeating it.
-    pub fn get_or_generate(
-        &self,
-        pos: ColumnPos,
-        init: impl FnOnce() -> ColumnData,
-    ) -> Arc<ColumnData> {
+    pub fn get_or_generate(&self, pos: ColumnPos, init: impl FnOnce() -> T) -> Arc<T> {
         // Clone the cell out so the shard lock isn't held while generating.
         let cell = self.columns.entry(pos).or_default().clone();
         cell.get_or_init(|| Arc::new(init())).clone()
