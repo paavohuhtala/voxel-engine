@@ -13,10 +13,9 @@ fn sky_color(view_dir: vec3<f32>, sun_dir: vec3<f32>) -> vec3<f32> {
     return color + SUN_COLOR * sun_halo;
 }
 
-fn apply_distance_fog(color: vec3<f32>, world_position: vec3<f32>, camera: Camera) -> vec3<f32> {
-    let to_fragment = world_position - camera.camera_position.xyz;
-    let distance = length(to_fragment);
+fn apply_distance_fog(color: vec3<f32>, camera_relative_position: vec3<f32>, camera: Camera) -> vec3<f32> {
+    let distance = length(camera_relative_position);
     let fog_amount = smoothstep(camera.fog.start_distance, camera.fog.end_distance, distance);
-    let fog_color = sky_color(to_fragment / distance, normalize(camera.sun_direction.xyz));
+    let fog_color = sky_color(camera_relative_position / distance, normalize(camera.sun_direction.xyz));
     return mix(color, fog_color, fog_amount);
 }

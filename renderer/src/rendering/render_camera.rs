@@ -1,9 +1,13 @@
 use bitfield_struct::bitfield;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Quat, UVec4, Vec3, Vec4};
+use glam::{IVec4, Mat4, Quat, UVec4, Vec3, Vec4};
 
 use engine::{
-    camera::Camera, game_loop::GameLoopTime, limits::VIEW_DISTANCE, voxels::chunk::CHUNK_SIZE,
+    camera::Camera,
+    game_loop::GameLoopTime,
+    limits::VIEW_DISTANCE,
+    math::frustum::Frustum,
+    voxels::{chunk::CHUNK_SIZE, coord::WorldPosF},
 };
 
 use crate::{
@@ -27,10 +31,11 @@ struct CameraDebugFlags {
 #[repr(C)]
 #[derive(Copy, Clone, Zeroable, Pod)]
 pub struct CameraUniform {
-    view_projection_matrix: Mat4,
-    view_projection_inverse_matrix: Mat4,
-    // w is unused in both vectors, included for alignment
-    camera_position: Vec4,
+    camera_relative_view_projection_matrix: Mat4,
+    camera_relative_view_projection_inverse_matrix: Mat4,
+    // w is unused in all vectors, included for alignment
+    camera_chunk: IVec4,
+    camera_offset_in_chunk: Vec4,
     sun_direction: Vec4,
     debug_flags: UVec4,
     fog: FogUniform,
@@ -74,6 +79,7 @@ impl Default for FogSettings {
 pub struct RenderCamera {
     camera: Interpolated<Camera>,
     pub interpolated_camera: Camera,
+    pub camera_relative_frustum: Frustum,
     pub sun_direction: Vec3,
     pub enable_ao: bool,
     pub show_face_colors: bool,
@@ -90,10 +96,13 @@ impl RenderCamera {
             .mul_vec3(Vec3::new(0.0, 1.0, 0.0))
             .normalize();
 
+        let camera_relative_view = CameraRelativeView::new(&camera);
         let camera_uniform = CameraUniform {
-            view_projection_matrix: camera.view_projection_matrix,
-            view_projection_inverse_matrix: camera.view_projection_inverse_matrix,
-            camera_position: camera.eye.extend(0.0),
+            camera_relative_view_projection_matrix: camera_relative_view.view_projection_matrix,
+            camera_relative_view_projection_inverse_matrix: camera_relative_view
+                .view_projection_inverse_matrix,
+            camera_chunk: camera_relative_view.camera_chunk,
+            camera_offset_in_chunk: camera_relative_view.camera_offset_in_chunk,
             sun_direction: sun_direction.extend(1.0),
             debug_flags: UVec4::new(CameraDebugFlags::new().with_enable_ao(true).into(), 0, 0, 0),
             fog: FogSettings::default().to_uniform(),
@@ -110,6 +119,7 @@ impl RenderCamera {
         Self {
             camera: Interpolated::new(camera.clone()),
             interpolated_camera: camera,
+            camera_relative_frustum: camera_relative_view.frustum,
             resolution,
             uniform_buffer,
             sun_direction: Quat::from_rotation_x(-0.5)
@@ -161,11 +171,15 @@ impl RenderCamera {
         &self.camera.current.view_projection_inverse_matrix
     }
 
-    fn update_uniform_buffer(&self) {
+    fn update_uniform_buffer(&mut self) {
+        let camera_relative_view = CameraRelativeView::new(&self.interpolated_camera);
+        self.camera_relative_frustum = camera_relative_view.frustum;
         self.uniform_buffer.write_data(&CameraUniform {
-            view_projection_matrix: self.interpolated_camera.view_projection_matrix,
-            view_projection_inverse_matrix: self.interpolated_camera.view_projection_inverse_matrix,
-            camera_position: self.interpolated_camera.eye.extend(0.0),
+            camera_relative_view_projection_matrix: camera_relative_view.view_projection_matrix,
+            camera_relative_view_projection_inverse_matrix: camera_relative_view
+                .view_projection_inverse_matrix,
+            camera_chunk: camera_relative_view.camera_chunk,
+            camera_offset_in_chunk: camera_relative_view.camera_offset_in_chunk,
             sun_direction: self.sun_direction.extend(0.0),
             debug_flags: UVec4::new(
                 CameraDebugFlags::new()
@@ -186,5 +200,32 @@ impl RenderCamera {
 
     pub fn toggle_face_colors(&mut self) {
         self.show_face_colors = !self.show_face_colors;
+    }
+}
+
+/// View with the camera at the origin, so GPU positions stay precise far from the world origin.
+struct CameraRelativeView {
+    view_projection_matrix: Mat4,
+    view_projection_inverse_matrix: Mat4,
+    frustum: Frustum,
+    camera_chunk: IVec4,
+    camera_offset_in_chunk: Vec4,
+}
+
+impl CameraRelativeView {
+    fn new(camera: &Camera) -> Self {
+        let rotation = glam::camera::lh::view::look_to_mat3(camera.target - camera.eye, camera.up);
+        let view_projection_matrix = camera.projection_matrix * Mat4::from_mat3(rotation);
+        let view_projection_inverse_matrix = view_projection_matrix.inverse();
+        let camera_chunk = WorldPosF(camera.eye).to_chunk_pos();
+        let camera_offset_in_chunk = camera.eye - camera_chunk.origin().0.as_vec3();
+
+        Self {
+            view_projection_matrix,
+            view_projection_inverse_matrix,
+            frustum: Frustum::from_inverse_view_projection(&view_projection_inverse_matrix),
+            camera_chunk: camera_chunk.0.extend(0),
+            camera_offset_in_chunk: camera_offset_in_chunk.extend(0.0),
+        }
     }
 }

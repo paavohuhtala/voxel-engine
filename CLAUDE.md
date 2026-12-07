@@ -67,7 +67,7 @@ GPU memory: one big face buffer managed by `GpuHeap<T>` (variable-size, `offset-
 
 ### Render passes (`renderer/src/rendering/passes/`)
 
-GPU-driven world rendering in `world_geo.rs`: a compute reset pass, a compute pass that frustum-culls chunks and writes indirect draw commands, then a single multi-draw-indirect (with count, when supported) draw. Then sky, optional chunk-bounds debug, and a postfx chain. The scene renders to an `Rgba16Float` HDR target; postfx tonemaps it (Khronos PBR Neutral), runs FXAA, then dithers into the sRGB surface.
+GPU-driven world rendering in `world_geo.rs`: a compute reset pass, a compute pass that frustum-culls chunks and writes indirect draw commands, then a single multi-draw-indirect (with count, when supported) draw. Then sky, optional chunk-bounds debug, and a postfx chain. The scene renders to an `Rgba16Float` HDR target; postfx tonemaps it (Khronos PBR Neutral), runs FXAA, then dithers into the sRGB surface. World rendering is camera-relative: the camera uniform has `camera_chunk` + `camera_offset_in_chunk` and translation-free matrices, and shaders get positions with `camera_relative_chunk_origin` rather than world-space f32 positions.
 
 ### Shaders
 

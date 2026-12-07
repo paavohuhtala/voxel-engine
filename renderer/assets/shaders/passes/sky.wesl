@@ -22,7 +22,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> FullscreenVertexOutput {
     out.uv = vec2<f32>(x * 0.5 + 0.5, y * 0.5 + 0.5);
 
     // The infinite far plane (z = 0 for reverse-Z) unprojects to w = 0, so xyz is the view direction
-    out.view_dir = (camera.view_proj_inverse * vec4<f32>(x, y, 0.0, 1.0)).xyz;
+    out.view_dir = (camera.camera_relative_view_proj_inverse * vec4<f32>(x, y, 0.0, 1.0)).xyz;
 
     return out;
 }

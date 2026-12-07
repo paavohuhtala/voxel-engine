@@ -1,4 +1,4 @@
-import package::common::common::{Camera};
+import package::common::common::{Camera, camera_relative_chunk_origin};
 
 @group(0) @binding(0)
 var<uniform> camera: Camera;
@@ -17,11 +17,8 @@ struct VertexOutput {
 fn vs_main(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     
-    // Calculate world position: chunk position * 16 + local vertex position
-    let chunk_world_pos = vec3<f32>(input.chunk_position) * 16.0;
-    let world_pos = chunk_world_pos + input.position;
-    
-    out.clip_position = camera.view_proj * vec4<f32>(world_pos, 1.0);
+    let position = camera_relative_chunk_origin(input.chunk_position, camera) + input.position;
+    out.clip_position = camera.camera_relative_view_proj * vec4<f32>(position, 1.0);
     
     // Color based on chunk position for variety
     let r = f32((input.chunk_position.x & 3)) / 3.0 * 0.5 + 0.5;

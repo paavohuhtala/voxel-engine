@@ -1,5 +1,5 @@
 
-import package::common::common::{Chunk, Camera};
+import package::common::common::{Chunk, Camera, camera_relative_chunk_origin};
 import package::common::packed_face::{VoxelFace, unpack_face};
 import package::common::sky::{apply_distance_fog};
 
@@ -55,7 +55,7 @@ struct VertexOutput {
     @location(4) ambient_occlusion: f32,
     @location(5) @interpolate(flat) face_id: u32,
     @location(6) @interpolate(flat) show_face_colors: u32,
-    @location(7) world_position: vec3<f32>,
+    @location(7) camera_relative_position: vec3<f32>,
 }
 
 @vertex
@@ -68,7 +68,7 @@ fn vs_main(
     let chunk_index = extractBits(index_and_chunk_index, 2u, 30u);
 
     let chunk = chunks[chunk_index];
-    let chunk_origin = vec3<f32>(chunk.position.xyz) * 16.0;
+    let chunk_origin = camera_relative_chunk_origin(chunk.position.xyz, camera);
     
     // Calculate byte offset for this face
     // local_face_index is 0, 1, 2, ... for faces within this chunk
@@ -83,9 +83,9 @@ fn vs_main(
     );
 
     var out: VertexOutput;
-    out.position = camera.view_proj * vec4<f32>(vertex_data.position, 1.0);
+    out.position = camera.camera_relative_view_proj * vec4<f32>(vertex_data.position, 1.0);
     out.normal = vertex_data.normal;
-    out.world_position = vertex_data.position;
+    out.camera_relative_position = vertex_data.position;
     out.uv = vertex_data.uv;
 
     let texture_index = face.texture_index;
@@ -247,7 +247,7 @@ fn shade_face(input: VertexOutput, texture_color: vec3<f32>) -> vec3<f32> {
     let with_lighting = primary_color * ao_factor;
     // TODO: borders currently do nothing, add render settings uniform and allow toggling borders
     let with_borders = mix(with_lighting, with_lighting, border_factor);
-    return apply_distance_fog(with_borders, input.world_position, camera);
+    return apply_distance_fog(with_borders, input.camera_relative_position, camera);
 }
 
 // Samples a texture with pixel-perfect results, while maintaining correct derivatives for mipmapping / anisotropic filtering

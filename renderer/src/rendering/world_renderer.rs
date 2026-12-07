@@ -528,7 +528,7 @@ impl WorldRenderer {
             .map(|render_state| render_state.chunk_gpu_id() as u32)
             .collect();
 
-        let frustum = self.camera.interpolated_camera.frustum;
+        let frustum = self.camera.camera_relative_frustum;
         // Update culling params
         let culling_params = CullingParams {
             frustum,

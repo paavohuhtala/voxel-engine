@@ -1,5 +1,5 @@
 
-import package::common::common::{Chunk, Camera};
+import package::common::common::{Chunk, Camera, camera_relative_chunk_origin};
 
 struct Frustum {
     planes: array<vec4<f32>, 6>,
@@ -54,9 +54,9 @@ fn main(
     var frustum = culling_params.frustum;
     var aabb = unpack_aabb(chunk.aabb);
 
-    let chunk_pos = vec3<f32>(f32(chunk.position.x), f32(chunk.position.y), f32(chunk.position.z)) * 16.0;
-    aabb.min += chunk_pos;
-    aabb.max += chunk_pos;
+    let chunk_origin = camera_relative_chunk_origin(chunk.position.xyz, camera);
+    aabb.min += chunk_origin;
+    aabb.max += chunk_origin;
 
     var is_visible = intersects_frustum(frustum, aabb);
 
