@@ -1,6 +1,6 @@
 use bitfield_struct::bitfield;
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec4, Mat4, Quat, UVec4, Vec3, Vec4};
+use glam::{IVec3, IVec4, Mat4, Quat, UVec4, Vec2, Vec3, Vec4};
 
 use engine::{
     camera::Camera,
@@ -31,8 +31,11 @@ struct CameraDebugFlags {
 #[repr(C)]
 #[derive(Copy, Clone, Zeroable, Pod)]
 pub struct CameraUniform {
-    camera_relative_view_projection_matrix: Mat4,
-    camera_relative_view_projection_inverse_matrix: Mat4,
+    // All matrices are camera-relative, the jittered ones are used for rendering
+    view_projection_matrix: Mat4,
+    view_projection_inverse_matrix: Mat4,
+    unjittered_view_projection_matrix: Mat4,
+    previous_unjittered_view_projection_matrix: Mat4,
     // w is unused in all vectors, included for alignment
     camera_chunk: IVec4,
     camera_offset_in_chunk: Vec4,
@@ -84,7 +87,11 @@ pub struct RenderCamera {
     pub enable_ao: bool,
     pub show_face_colors: bool,
     pub fog: FogSettings,
+    pub enable_taa: bool,
+    pub freeze_taa_jitter: bool,
     resolution: Resolution,
+    frame_index: u32,
+    previous_frame_view: Option<CameraRelativeView>,
     pub uniform_buffer: GpuBuffer<CameraUniform>,
 }
 
@@ -96,13 +103,16 @@ impl RenderCamera {
             .mul_vec3(Vec3::new(0.0, 1.0, 0.0))
             .normalize();
 
-        let camera_relative_view = CameraRelativeView::new(&camera);
+        let camera_relative_view = CameraRelativeView::new(&camera, Vec2::ZERO);
         let camera_uniform = CameraUniform {
-            camera_relative_view_projection_matrix: camera_relative_view.view_projection_matrix,
-            camera_relative_view_projection_inverse_matrix: camera_relative_view
-                .view_projection_inverse_matrix,
-            camera_chunk: camera_relative_view.camera_chunk,
-            camera_offset_in_chunk: camera_relative_view.camera_offset_in_chunk,
+            view_projection_matrix: camera_relative_view.view_projection_matrix,
+            view_projection_inverse_matrix: camera_relative_view.view_projection_inverse_matrix,
+            unjittered_view_projection_matrix: camera_relative_view
+                .unjittered_view_projection_matrix,
+            previous_unjittered_view_projection_matrix: camera_relative_view
+                .unjittered_view_projection_matrix,
+            camera_chunk: camera_relative_view.camera_chunk.extend(0),
+            camera_offset_in_chunk: camera_relative_view.camera_offset_in_chunk.extend(0.0),
             sun_direction: sun_direction.extend(1.0),
             debug_flags: UVec4::new(CameraDebugFlags::new().with_enable_ao(true).into(), 0, 0, 0),
             fog: FogSettings::default().to_uniform(),
@@ -121,6 +131,8 @@ impl RenderCamera {
             interpolated_camera: camera,
             camera_relative_frustum: camera_relative_view.frustum,
             resolution,
+            frame_index: 0,
+            previous_frame_view: None,
             uniform_buffer,
             sun_direction: Quat::from_rotation_x(-0.5)
                 .mul_vec3(Vec3::new(0.0, 1.0, 0.0))
@@ -128,6 +140,8 @@ impl RenderCamera {
             enable_ao: true,
             show_face_colors: false,
             fog: FogSettings::default(),
+            enable_taa: true,
+            freeze_taa_jitter: false,
         }
     }
 
@@ -136,6 +150,7 @@ impl RenderCamera {
     pub fn set_camera_immediate(&mut self, camera: &Camera) {
         self.camera.set_immediate(camera.clone());
         self.interpolated_camera = camera.clone();
+        self.previous_frame_view = None;
         // TODO: This is probably not necessary, assuming the camera we receive already has up-to-date matrices.
         self.interpolated_camera
             .update_matrices(self.resolution.to_vec2());
@@ -172,14 +187,31 @@ impl RenderCamera {
     }
 
     fn update_uniform_buffer(&mut self) {
-        let camera_relative_view = CameraRelativeView::new(&self.interpolated_camera);
+        if !self.freeze_taa_jitter {
+            self.frame_index = self.frame_index.wrapping_add(1);
+        }
+        let jitter = if self.enable_taa {
+            self.jitter_ndc()
+        } else {
+            Vec2::ZERO
+        };
+        let camera_relative_view = CameraRelativeView::new(&self.interpolated_camera, jitter);
+        let previous_unjittered_view_projection_matrix = match &self.previous_frame_view {
+            Some(previous) => {
+                previous.unjittered_view_projection_relative_to(&camera_relative_view)
+            }
+            None => camera_relative_view.unjittered_view_projection_matrix,
+        };
+
         self.camera_relative_frustum = camera_relative_view.frustum;
         self.uniform_buffer.write_data(&CameraUniform {
-            camera_relative_view_projection_matrix: camera_relative_view.view_projection_matrix,
-            camera_relative_view_projection_inverse_matrix: camera_relative_view
-                .view_projection_inverse_matrix,
-            camera_chunk: camera_relative_view.camera_chunk,
-            camera_offset_in_chunk: camera_relative_view.camera_offset_in_chunk,
+            view_projection_matrix: camera_relative_view.view_projection_matrix,
+            view_projection_inverse_matrix: camera_relative_view.view_projection_inverse_matrix,
+            unjittered_view_projection_matrix: camera_relative_view
+                .unjittered_view_projection_matrix,
+            previous_unjittered_view_projection_matrix,
+            camera_chunk: camera_relative_view.camera_chunk.extend(0),
+            camera_offset_in_chunk: camera_relative_view.camera_offset_in_chunk.extend(0.0),
             sun_direction: self.sun_direction.extend(0.0),
             debug_flags: UVec4::new(
                 CameraDebugFlags::new()
@@ -192,6 +224,14 @@ impl RenderCamera {
             ),
             fog: self.fog.to_uniform(),
         });
+        self.previous_frame_view = Some(camera_relative_view);
+    }
+
+    /// Subpixel offset from a Halton(2, 3) sequence, in NDC units
+    fn jitter_ndc(&self) -> Vec2 {
+        let sample_index = self.frame_index % TAA_JITTER_SAMPLE_COUNT + 1;
+        let jitter_pixels = Vec2::new(halton(sample_index, 2), halton(sample_index, 3)) - 0.5;
+        jitter_pixels * 2.0 / self.resolution.to_vec2()
     }
 
     pub fn toggle_ao(&mut self) {
@@ -203,29 +243,61 @@ impl RenderCamera {
     }
 }
 
+const TAA_JITTER_SAMPLE_COUNT: u32 = 8;
+
+fn halton(mut index: u32, base: u32) -> f32 {
+    let mut fraction = 1.0;
+    let mut result = 0.0;
+    while index > 0 {
+        fraction /= base as f32;
+        result += fraction * (index % base) as f32;
+        index /= base;
+    }
+    result
+}
+
 /// View with the camera at the origin, so GPU positions stay precise far from the world origin.
 struct CameraRelativeView {
     view_projection_matrix: Mat4,
     view_projection_inverse_matrix: Mat4,
+    unjittered_view_projection_matrix: Mat4,
     frustum: Frustum,
-    camera_chunk: IVec4,
-    camera_offset_in_chunk: Vec4,
+    camera_chunk: IVec3,
+    camera_offset_in_chunk: Vec3,
 }
 
 impl CameraRelativeView {
-    fn new(camera: &Camera) -> Self {
-        let rotation = glam::camera::lh::view::look_to_mat3(camera.target - camera.eye, camera.up);
-        let view_projection_matrix = camera.projection_matrix * Mat4::from_mat3(rotation);
-        let view_projection_inverse_matrix = view_projection_matrix.inverse();
+    fn new(camera: &Camera, jitter_ndc: Vec2) -> Self {
+        let rotation = Mat4::from_mat3(glam::camera::lh::view::look_to_mat3(
+            camera.target - camera.eye,
+            camera.up,
+        ));
+        let unjittered_view_projection_matrix = camera.projection_matrix * rotation;
+
+        let mut jittered_projection_matrix = camera.projection_matrix;
+        jittered_projection_matrix.z_axis.x += jitter_ndc.x;
+        jittered_projection_matrix.z_axis.y += jitter_ndc.y;
+        let view_projection_matrix = jittered_projection_matrix * rotation;
+
         let camera_chunk = WorldPosF(camera.eye).to_chunk_pos();
-        let camera_offset_in_chunk = camera.eye - camera_chunk.origin().0.as_vec3();
 
         Self {
             view_projection_matrix,
-            view_projection_inverse_matrix,
-            frustum: Frustum::from_inverse_view_projection(&view_projection_inverse_matrix),
-            camera_chunk: camera_chunk.0.extend(0),
-            camera_offset_in_chunk: camera_offset_in_chunk.extend(0.0),
+            view_projection_inverse_matrix: view_projection_matrix.inverse(),
+            unjittered_view_projection_matrix,
+            frustum: Frustum::from_inverse_view_projection(
+                &unjittered_view_projection_matrix.inverse(),
+            ),
+            camera_chunk: camera_chunk.0,
+            camera_offset_in_chunk: camera.eye - camera_chunk.origin().0.as_vec3(),
         }
+    }
+
+    /// This view's unjittered view projection, for positions relative to `current`'s camera
+    fn unjittered_view_projection_relative_to(&self, current: &CameraRelativeView) -> Mat4 {
+        let chunk_delta = (current.camera_chunk - self.camera_chunk) * CHUNK_SIZE as i32;
+        let camera_delta =
+            chunk_delta.as_vec3() + current.camera_offset_in_chunk - self.camera_offset_in_chunk;
+        self.unjittered_view_projection_matrix * Mat4::from_translation(camera_delta)
     }
 }

@@ -158,6 +158,7 @@ impl Renderer {
             enabled_features.clone(),
             size,
             surface_format,
+            &depth_texture,
             block_database.clone(),
         );
 
@@ -198,7 +199,7 @@ impl Renderer {
             self.surface.configure(&self.device, &self.surface_config);
             self.depth_texture.resize(&self.device, size);
             self.is_surface_configured = true;
-            self.world_renderer.resize(size);
+            self.world_renderer.resize(size, &self.depth_texture);
         } else {
             self.is_surface_configured = false;
         }

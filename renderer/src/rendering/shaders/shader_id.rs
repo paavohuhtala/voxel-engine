@@ -7,8 +7,8 @@ pub enum ShaderId {
     WorldGeoGenerateCommands,
     Sky,
     ChunkBounds,
+    Taa,
     PostFxTonemap,
-    PostFxFxaa,
     PostFxDither,
     FullscreenVertex,
 }
@@ -20,8 +20,8 @@ impl ShaderId {
         ShaderId::WorldGeoGenerateCommands,
         ShaderId::Sky,
         ShaderId::ChunkBounds,
+        ShaderId::Taa,
         ShaderId::PostFxTonemap,
-        ShaderId::PostFxFxaa,
         ShaderId::PostFxDither,
         ShaderId::FullscreenVertex,
     ];
@@ -33,8 +33,8 @@ impl ShaderId {
             ShaderId::WorldGeoGenerateCommands => "package::passes::world_geo_generate_commands",
             ShaderId::Sky => "package::passes::sky",
             ShaderId::ChunkBounds => "package::passes::chunk_bounds",
+            ShaderId::Taa => "package::passes::taa",
             ShaderId::PostFxTonemap => "package::postfx::tonemap",
-            ShaderId::PostFxFxaa => "package::postfx::fxaa",
             ShaderId::PostFxDither => "package::postfx::dither",
             ShaderId::FullscreenVertex => "package::fullscreen_vertex",
         }
@@ -48,8 +48,8 @@ impl ShaderId {
             ShaderId::WorldGeoGenerateCommands => "world_geo_generate_commands",
             ShaderId::Sky => "sky",
             ShaderId::ChunkBounds => "chunk_bounds",
+            ShaderId::Taa => "taa",
             ShaderId::PostFxTonemap => "postfx_tonemap",
-            ShaderId::PostFxFxaa => "postfx_fxaa",
             ShaderId::PostFxDither => "postfx_dither",
             ShaderId::FullscreenVertex => "fullscreen_vertex",
         }

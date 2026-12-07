@@ -12,7 +12,7 @@ use crate::rendering::limits::MAX_GPU_CHUNKS;
 use crate::rendering::{
     memory::typed_buffer::{GpuBuffer, GpuBufferArray},
     shaders::{ShaderLibrary, shader_id::ShaderId},
-    texture::{DepthTexture, SCENE_TEXTURE_FORMAT},
+    texture::{DepthTexture, SCENE_COLOR_TARGETS},
     texture_manager::TextureManager,
     util::bind_group_builder::BindGroupBuilder,
     world_renderer::{CullingParams, WorldBuffers},
@@ -314,21 +314,24 @@ impl WorldGeometryPass {
     pub fn draw_chunks(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        scene_view: &wgpu::TextureView,
+        motion_vector_view: &wgpu::TextureView,
         depth_texture: &DepthTexture,
         max_draw_count: u32,
     ) {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("World geometry render pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
+            color_attachments: &[scene_view, motion_vector_view].map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })
+            }),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth_texture.view(),
                 depth_ops: Some(wgpu::Operations {
@@ -472,11 +475,7 @@ fn create_draw_pipeline(
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some(fragment_entry_point),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE_TEXTURE_FORMAT,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &SCENE_COLOR_TARGETS,
             compilation_options: Default::default(),
         }),
         primitive: PrimitiveState {

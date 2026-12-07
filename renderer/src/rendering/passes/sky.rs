@@ -5,7 +5,7 @@ use crate::rendering::{
     memory::typed_buffer::GpuBuffer,
     render_camera::CameraUniform,
     shaders::{ShaderLibrary, shader_id::ShaderId},
-    texture::SCENE_TEXTURE_FORMAT,
+    texture::SCENE_COLOR_TARGETS,
     util::bind_group_builder::BindGroupBuilder,
 };
 
@@ -59,19 +59,26 @@ impl SkyPass {
         self.pipeline = pipeline;
     }
 
-    pub fn render(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    pub fn render(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene_view: &wgpu::TextureView,
+        motion_vector_view: &wgpu::TextureView,
+    ) {
         let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Sky pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    // Sky overwrites every pixel, so we can use DontCare load operation
-                    load: wgpu::LoadOp::DontCare(unsafe { LoadOpDontCare::enabled() }),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
+            // Sky overwrites every pixel, so we can use DontCare load operation
+            color_attachments: &[scene_view, motion_vector_view].map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::DontCare(unsafe { LoadOpDontCare::enabled() }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })
+            }),
             depth_stencil_attachment: None,
             multiview_mask: None,
             occlusion_query_set: None,
@@ -102,11 +109,7 @@ fn create_pipeline(
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE_TEXTURE_FORMAT,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &SCENE_COLOR_TARGETS,
             compilation_options: Default::default(),
         }),
         primitive: FULLSCREEN_TRIANGLE_PRIMITIVE_STATE,

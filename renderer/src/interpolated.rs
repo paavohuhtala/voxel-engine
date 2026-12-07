@@ -7,7 +7,8 @@ pub trait Mixable: Clone {
 
 impl Mixable for Vec3 {
     fn mix(&self, other: &Self, factor: f64) -> Self {
-        self.lerp(*other, factor as f32)
+        // Unlike lerp, returns self exactly when self == other, so a still camera doesn't jitter by an ulp
+        self.lerp_monotonic(*other, factor as f32)
     }
 }
 

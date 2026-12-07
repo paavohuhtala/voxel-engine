@@ -190,10 +190,7 @@ impl ClientGame {
             );
 
             if let Some(renderer) = &mut self.renderer {
-                draw_render_settings_ui(
-                    &mut renderer.world_renderer.camera.fog,
-                    egui_renderer.ctx(),
-                );
+                draw_render_settings_ui(&mut renderer.world_renderer.camera, egui_renderer.ctx());
 
                 let resolution = renderer.resolution();
                 draw_chunk_inspector_ui(

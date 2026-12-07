@@ -3,6 +3,20 @@ use winit::dpi::PhysicalSize;
 use crate::rendering::resolution::Resolution;
 
 pub const SCENE_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const MOTION_VECTOR_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
+pub const SCENE_COLOR_TARGETS: [Option<wgpu::ColorTargetState>; 2] = [
+    Some(wgpu::ColorTargetState {
+        format: SCENE_TEXTURE_FORMAT,
+        blend: Some(wgpu::BlendState::REPLACE),
+        write_mask: wgpu::ColorWrites::ALL,
+    }),
+    Some(wgpu::ColorTargetState {
+        format: MOTION_VECTOR_TEXTURE_FORMAT,
+        blend: Some(wgpu::BlendState::REPLACE),
+        write_mask: wgpu::ColorWrites::ALL,
+    }),
+];
 
 pub struct Texture {
     texture: wgpu::Texture,
@@ -12,6 +26,33 @@ pub struct Texture {
 }
 
 impl Texture {
+    pub fn new_render_target(
+        device: &wgpu::Device,
+        label: &'static str,
+        size: Resolution,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        Self::from_descriptor(
+            device,
+            wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.width,
+                    height: size.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            None,
+        )
+    }
+
     #[allow(dead_code)]
     pub fn from_descriptor(
         device: &wgpu::Device,

@@ -1,5 +1,5 @@
 
-import package::common::common::{Chunk, Camera, camera_relative_chunk_origin};
+import package::common::common::{Chunk, Camera, SceneFragmentOutput, camera_relative_chunk_origin, motion_vector};
 import package::common::packed_face::{VoxelFace, unpack_face};
 import package::common::sky::{apply_distance_fog};
 
@@ -56,6 +56,8 @@ struct VertexOutput {
     @location(5) @interpolate(flat) face_id: u32,
     @location(6) @interpolate(flat) show_face_colors: u32,
     @location(7) camera_relative_position: vec3<f32>,
+    @location(8) unjittered_clip_position: vec4<f32>,
+    @location(9) previous_clip_position: vec4<f32>,
 }
 
 @vertex
@@ -83,7 +85,10 @@ fn vs_main(
     );
 
     var out: VertexOutput;
-    out.position = camera.camera_relative_view_proj * vec4<f32>(vertex_data.position, 1.0);
+    let position = vec4<f32>(vertex_data.position, 1.0);
+    out.position = camera.view_proj * position;
+    out.unjittered_clip_position = camera.unjittered_view_proj * position;
+    out.previous_clip_position = camera.previous_unjittered_view_proj * position;
     out.normal = vertex_data.normal;
     out.camera_relative_position = vertex_data.position;
     out.uv = vertex_data.uv;
@@ -213,21 +218,21 @@ var<private> debug_face_colors: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
 );
 
 @fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(input: VertexOutput) -> SceneFragmentOutput {
     let texture_color = textureSampleSharp(input.uv, input.texture_index);
-    return vec4<f32>(shade_face(input, texture_color.rgb), 1.0);
+    return shade_face(input, texture_color.rgb);
 }
 
 @fragment
-fn fs_alpha_cutout(input: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_alpha_cutout(input: VertexOutput) -> SceneFragmentOutput {
     let texture_color = textureSampleSharp(input.uv, input.texture_index);
     if (texture_color.a < 0.5) {
         discard;
     }
-    return vec4<f32>(shade_face(input, texture_color.rgb), 1.0);
+    return shade_face(input, texture_color.rgb);
 }
 
-fn shade_face(input: VertexOutput, texture_color: vec3<f32>) -> vec3<f32> {
+fn shade_face(input: VertexOutput, texture_color: vec3<f32>) -> SceneFragmentOutput {
     let uv = input.uv;
     var border_factor = 0.0;
     if (uv.x < 0.05 || uv.x > 0.95 || uv.y < 0.05 || uv.y > 0.95) {
@@ -247,7 +252,11 @@ fn shade_face(input: VertexOutput, texture_color: vec3<f32>) -> vec3<f32> {
     let with_lighting = primary_color * ao_factor;
     // TODO: borders currently do nothing, add render settings uniform and allow toggling borders
     let with_borders = mix(with_lighting, with_lighting, border_factor);
-    return apply_distance_fog(with_borders, input.camera_relative_position, camera);
+    let fogged_color = apply_distance_fog(with_borders, input.camera_relative_position, camera);
+    return SceneFragmentOutput(
+        vec4<f32>(fogged_color, 1.0),
+        motion_vector(input.unjittered_clip_position, input.previous_clip_position),
+    );
 }
 
 // Samples a texture with pixel-perfect results, while maintaining correct derivatives for mipmapping / anisotropic filtering

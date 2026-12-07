@@ -18,7 +18,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     
     let position = camera_relative_chunk_origin(input.chunk_position, camera) + input.position;
-    out.clip_position = camera.camera_relative_view_proj * vec4<f32>(position, 1.0);
+    out.clip_position = camera.view_proj * vec4<f32>(position, 1.0);
     
     // Color based on chunk position for variety
     let r = f32((input.chunk_position.x & 3)) / 3.0 * 0.5 + 0.5;

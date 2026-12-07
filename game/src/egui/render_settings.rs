@@ -1,10 +1,15 @@
-use renderer::rendering::render_camera::FogSettings;
+use renderer::rendering::render_camera::{FogSettings, RenderCamera};
 
-pub fn draw_render_settings_ui(fog: &mut FogSettings, context: &egui::Context) {
+pub fn draw_render_settings_ui(camera: &mut RenderCamera, context: &egui::Context) {
     egui::Window::new("Render settings")
         .default_open(false)
         .show(context, |ui| {
+            ui.label("Anti-aliasing");
+            ui.checkbox(&mut camera.enable_taa, "TAA");
+            ui.checkbox(&mut camera.freeze_taa_jitter, "Freeze TAA jitter");
+
             ui.label("Fog");
+            let fog = &mut camera.fog;
             ui.add(
                 egui::Slider::new(&mut fog.start_distance, 0.0..=FogSettings::MAX_DISTANCE)
                     .text("Start distance"),

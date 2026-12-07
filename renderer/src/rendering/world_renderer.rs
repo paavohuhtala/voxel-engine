@@ -40,12 +40,17 @@ use crate::{
             gpu_pool::{GpuPool, GpuPoolHandle},
             typed_buffer::GpuBuffer,
         },
-        passes::{chunk_bounds::ChunkBoundsPass, sky::SkyPass, world_geo::WorldGeometryPass},
+        passes::{
+            chunk_bounds::ChunkBoundsPass,
+            sky::SkyPass,
+            taa::{TaaInputs, TaaPass},
+            world_geo::WorldGeometryPass,
+        },
         postfx::PostFxRenderer,
         render_camera::{CameraUniform, RenderCamera},
         resolution::Resolution,
         shaders::{ShaderLibrary, ShaderSources},
-        texture::{DepthTexture, SCENE_TEXTURE_FORMAT, Texture},
+        texture::{DepthTexture, MOTION_VECTOR_TEXTURE_FORMAT, SCENE_TEXTURE_FORMAT, Texture},
         texture_manager::TextureManager,
     },
 };
@@ -228,6 +233,8 @@ pub struct WorldRenderer {
     chunk_bounds_pass: ChunkBoundsPass,
     pub camera: RenderCamera,
     scene_texture: Texture,
+    motion_vector_texture: Texture,
+    taa_pass: TaaPass,
     post_fx: PostFxRenderer,
     pub texture_manager: TextureManager,
     /// GPU state of every chunk that has a mesh.
@@ -334,6 +341,7 @@ impl WorldRenderer {
         enabled_features: Arc<EnabledFeatures>,
         size: Resolution,
         output_format: wgpu::TextureFormat,
+        depth_texture: &DepthTexture,
         block_database: Arc<BlockDatabase>,
     ) -> Self {
         let _ = RENDER_THREAD.set(std::thread::current().id());
@@ -362,24 +370,25 @@ impl WorldRenderer {
             ChunkBoundsPass::new(device, &shaders, &render_camera.uniform_buffer);
         let buffers = Arc::new(buffers);
 
-        let scene_texture = Texture::from_descriptor(
+        let scene_texture =
+            Texture::new_render_target(device, "Scene texture", size, SCENE_TEXTURE_FORMAT);
+        let motion_vector_texture = Texture::new_render_target(
             device,
-            wgpu::TextureDescriptor {
-                label: Some("Scene texture"),
-                size: wgpu::Extent3d {
-                    width: size.width,
-                    height: size.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: SCENE_TEXTURE_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+            "Motion vector texture",
+            size,
+            MOTION_VECTOR_TEXTURE_FORMAT,
+        );
+
+        let taa_pass = TaaPass::new(
+            device,
+            queue,
+            &shaders,
+            size,
+            TaaInputs {
+                scene_view: &scene_texture.view,
+                motion_vector_view: &motion_vector_texture.view,
+                depth_texture,
             },
-            None,
         );
 
         let post_fx = PostFxRenderer::new(
@@ -387,7 +396,7 @@ impl WorldRenderer {
             queue,
             &shaders,
             output_format,
-            &scene_texture.view,
+            &taa_pass.resolved_texture.view,
             size,
         );
 
@@ -400,6 +409,8 @@ impl WorldRenderer {
             chunk_bounds_pass,
             camera: render_camera,
             scene_texture,
+            motion_vector_texture,
+            taa_pass,
             post_fx,
             texture_manager,
             chunk_render_states: HashMap::new(),
@@ -417,6 +428,7 @@ impl WorldRenderer {
         let chunk_bounds_pipeline = self
             .chunk_bounds_pass
             .create_pipeline(&self.device, &shaders);
+        let taa_pipeline = self.taa_pass.create_pipeline(&self.device, &shaders);
         let post_fx_pipelines = self.post_fx.create_pipelines(&self.device, &shaders);
 
         if let Some(error) = pollster::block_on(error_scope.pop()) {
@@ -427,6 +439,7 @@ impl WorldRenderer {
         self.sky_pass.set_pipeline(sky_pipeline);
         self.world_geo_pass.set_pipelines(world_geo_pipelines);
         self.chunk_bounds_pass.set_pipeline(chunk_bounds_pipeline);
+        self.taa_pass.set_pipeline(taa_pipeline);
         self.post_fx.set_pipelines(post_fx_pipelines);
         log::info!("Shaders reloaded");
     }
@@ -505,10 +518,20 @@ impl WorldRenderer {
         drop(removed_render_states);
     }
 
-    pub fn resize(&mut self, size: Resolution) {
+    pub fn resize(&mut self, size: Resolution, depth_texture: &DepthTexture) {
         self.camera.resize(size);
         self.scene_texture.resize(&self.device, size);
-        self.post_fx.resize(size, &self.scene_texture.view);
+        self.motion_vector_texture.resize(&self.device, size);
+        self.taa_pass.resize(
+            size,
+            TaaInputs {
+                scene_view: &self.scene_texture.view,
+                motion_vector_view: &self.motion_vector_texture.view,
+                depth_texture,
+            },
+        );
+        self.post_fx
+            .resize(size, &self.taa_pass.resolved_texture.view);
     }
 
     #[profiling::function]
@@ -540,12 +563,17 @@ impl WorldRenderer {
             .cull_chunks(encoder, &culling_params, &chunk_ids);
 
         // Render sky
-        self.sky_pass.render(encoder, &self.scene_texture.view);
+        self.sky_pass.render(
+            encoder,
+            &self.scene_texture.view,
+            &self.motion_vector_texture.view,
+        );
 
         // Render visible chunks
         self.world_geo_pass.draw_chunks(
             encoder,
             &self.scene_texture.view,
+            &self.motion_vector_texture.view,
             depth_texture,
             culling_params.input_chunk_count,
         );
@@ -565,7 +593,7 @@ impl WorldRenderer {
                 .render(encoder, &self.scene_texture.view, depth_texture);
         }
 
-        // Render PostFX
+        self.taa_pass.render(encoder, self.camera.enable_taa);
         self.post_fx.render(encoder, view);
     }
 
@@ -573,6 +601,7 @@ impl WorldRenderer {
     /// Use when teleporting or initializing.
     pub fn set_camera_immediate(&mut self, camera: &Camera) {
         self.camera.set_camera_immediate(camera);
+        self.taa_pass.reset_history();
     }
 
     /// Updates the camera for this frame. Call once per frame after all game updates.

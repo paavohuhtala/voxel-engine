@@ -1,5 +1,5 @@
 
-import package::common::common::{Camera};
+import package::common::common::{Camera, SceneFragmentOutput, motion_vector};
 import package::common::sky::{sky_color, SUN_COLOR};
 
 @group(0) @binding(0)
@@ -22,13 +22,13 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> FullscreenVertexOutput {
     out.uv = vec2<f32>(x * 0.5 + 0.5, y * 0.5 + 0.5);
 
     // The infinite far plane (z = 0 for reverse-Z) unprojects to w = 0, so xyz is the view direction
-    out.view_dir = (camera.camera_relative_view_proj_inverse * vec4<f32>(x, y, 0.0, 1.0)).xyz;
+    out.view_dir = (camera.view_proj_inverse * vec4<f32>(x, y, 0.0, 1.0)).xyz;
 
     return out;
 }
 
 @fragment
-fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(in: FullscreenVertexOutput) -> SceneFragmentOutput {
     let dir = normalize(in.view_dir);
     let sun_dir = normalize(camera.sun_direction.xyz);
 
@@ -37,5 +37,9 @@ fn fs_main(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let sun_intensity = smoothstep(sun_radius, sun_radius + 0.001, sun_dot);
 
     let final_color = sky_color(dir, sun_dir) + SUN_COLOR * sun_intensity;
-    return vec4<f32>(final_color, 1.0);
+    let view_dir = vec4<f32>(in.view_dir, 0.0);
+    return SceneFragmentOutput(
+        vec4<f32>(final_color, 1.0),
+        motion_vector(camera.unjittered_view_proj * view_dir, camera.previous_unjittered_view_proj * view_dir),
+    );
 }
