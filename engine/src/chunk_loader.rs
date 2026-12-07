@@ -25,7 +25,7 @@ use crate::{
         chunk::{
             Chunk, ChunkData, ChunkHandle, ChunkState, IChunkRenderContext, IChunkRenderState,
         },
-        coord::{ChunkPos, ColumnPos},
+        coord::{ChunkKey, ChunkPos, ColumnPos},
         face::Face,
     },
     world::WorldChunks,
@@ -43,7 +43,7 @@ pub enum ChunkLoaderEvent<T: IChunkRenderState> {
         Vec<ChunkMeshUpdate<T>>,
         Option<<T::Context as IChunkRenderContext>::FlushResult>,
     ),
-    ChunksUnloaded(Vec<ChunkPos>),
+    ChunksUnloaded(Vec<ChunkKey>),
     /// Fast-path for large teleports: the world was cleared and should be treated as rebuilt.
     WorldReset,
 }
@@ -57,14 +57,14 @@ pub enum ChunkLoaderCommand {
 type SharedViewpoint = AtomicCell<Viewpoint>;
 
 pub trait WorldAccess: Send + Sync {
-    fn exists(&self, pos: ChunkPos) -> bool;
-    fn insert_initial_chunk(&self, pos: ChunkPos) -> ChunkHandle;
-    /// Computes the neighbor-ready bitmask for `pos` by checking the current world map.
+    fn exists(&self, key: ChunkKey) -> bool;
+    fn insert_initial_chunk(&self, key: ChunkKey) -> ChunkHandle;
+    /// Computes the neighbor-ready bitmask for `key` by checking the current world map.
     /// A bit is set if the neighbor exists and is suitable for meshing.
-    fn compute_neighbor_mask(&self, pos: ChunkPos) -> u8;
+    fn compute_neighbor_mask(&self, key: ChunkKey) -> u8;
     fn create_mesh_input(
         &self,
-        pos: ChunkPos,
+        key: ChunkKey,
         block_database: &BlockDatabaseSlim,
     ) -> Result<Option<ChunkMeshGeneratorInput>, MeshGeneratorInputError>;
     /// Inserts voxel data to the chunk and updates its state and neighbor mask.
@@ -77,32 +77,31 @@ pub trait WorldAccess: Send + Sync {
         data: ChunkData,
         ready_for_meshing: &mut Vec<ChunkHandle>,
     ) -> bool;
-    /// Unloads and removes the given chunk positions from the world map.
-    /// Returns the positions of the chunks that were actually removed.
-    fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<ChunkPos>;
+    /// Unloads and removes the given chunks from the world map.
+    /// Returns the keys of the chunks that were actually removed.
+    fn unload_chunks(&self, keys: &[ChunkKey]) -> Vec<ChunkKey>;
     /// Unloads all chunks and clears the world map. Intended for large teleports.
     fn clear_all_chunks(&self);
 }
 
 impl WorldAccess for WorldChunks {
-    fn exists(&self, pos: ChunkPos) -> bool {
-        self.contains_key(&pos)
+    fn exists(&self, key: ChunkKey) -> bool {
+        self.contains_key(&key)
     }
 
-    fn insert_initial_chunk(&self, pos: ChunkPos) -> ChunkHandle {
-        let chunk = Chunk::new(pos);
+    fn insert_initial_chunk(&self, key: ChunkKey) -> ChunkHandle {
+        let chunk = Chunk::new(key);
         let handle = chunk.handle();
-        self.insert(pos, chunk);
+        self.insert(key, chunk);
         handle
     }
 
-    fn compute_neighbor_mask(&self, pos: ChunkPos) -> u8 {
+    fn compute_neighbor_mask(&self, key: ChunkKey) -> u8 {
         let mut neighbor_mask = 0u8;
 
         for face in Face::all().iter().copied() {
-            let neighbor_pos = pos.get_neighbor(face);
             let neighbor_is_loaded = self
-                .get(&neighbor_pos)
+                .get(&key.get_neighbor(face))
                 .map(|c| c.is_suitable_neighbor_for_meshing())
                 .unwrap_or(false);
 
@@ -117,10 +116,10 @@ impl WorldAccess for WorldChunks {
     #[profiling::function]
     fn create_mesh_input(
         &self,
-        pos: ChunkPos,
+        key: ChunkKey,
         block_database: &BlockDatabaseSlim,
     ) -> Result<Option<ChunkMeshGeneratorInput>, MeshGeneratorInputError> {
-        ChunkMeshGeneratorInput::try_from_map(self, pos, block_database)
+        ChunkMeshGeneratorInput::try_from_map(self, key, block_database)
     }
 
     #[profiling::function]
@@ -130,7 +129,7 @@ impl WorldAccess for WorldChunks {
         data: ChunkData,
         ready_for_meshing: &mut Vec<ChunkHandle>,
     ) -> bool {
-        if let Some(mut existing) = self.get_mut(&chunk.pos) {
+        if let Some(mut existing) = self.get_mut(&chunk.key) {
             existing.data = Some(data);
         } else {
             // Chunk was unloaded before data could be inserted, ignore
@@ -140,9 +139,7 @@ impl WorldAccess for WorldChunks {
         // Mark this chunk as generated for every neighboring chunk
         let mut neighbor_bits = 0u8;
         for direction in Face::all().iter().copied() {
-            let neighbor_pos = chunk.pos.get_neighbor(direction);
-
-            let Some(neighbor_chunk) = self.get(&neighbor_pos) else {
+            let Some(neighbor_chunk) = self.get(&chunk.key.get_neighbor(direction)) else {
                 continue;
             };
 
@@ -176,13 +173,13 @@ impl WorldAccess for WorldChunks {
     }
 
     #[profiling::function]
-    fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<ChunkPos> {
+    fn unload_chunks(&self, keys: &[ChunkKey]) -> Vec<ChunkKey> {
         let mut removed = Vec::new();
 
-        for pos in positions {
-            if let Some((pos, chunk)) = self.remove(pos) {
+        for key in keys {
+            if let Some((key, chunk)) = self.remove(key) {
                 chunk.unload();
-                removed.push(pos);
+                removed.push(key);
             }
         }
 
@@ -191,10 +188,9 @@ impl WorldAccess for WorldChunks {
         }
 
         // Update neighbor states of remaining chunks
-        for removed_pos in &removed {
+        for removed_key in &removed {
             for face in Face::all().iter().copied() {
-                let neighbor_pos = removed_pos.get_neighbor(face);
-                if let Some(neighbor) = self.get(&neighbor_pos) {
+                if let Some(neighbor) = self.get(&removed_key.get_neighbor(face)) {
                     neighbor
                         .neighbor_state
                         .clear_neighbor_ready(face.opposite());
@@ -320,7 +316,7 @@ struct ChunkLoaderCameraWorker<T: IChunkRenderState> {
     previous_chunk_pos: Option<ChunkPos>,
     /// The generator's chunk row range for each column within the unload distance that has been in the load distance.
     column_chunk_ranges: HashMap<ColumnPos, Option<RangeInclusive<i32>>, ahash::RandomState>,
-    unload_batch: Vec<ChunkPos>,
+    unload_batch: Vec<ChunkKey>,
     generation_job_batch: Vec<(ChunkLoaderJob, JobPriority)>,
 }
 
@@ -362,18 +358,18 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
 
     fn enqueue_generation(
         &mut self,
-        chunk_pos: ChunkPos,
+        key: ChunkKey,
         viewpoint: &Viewpoint,
         total_enqueued: &mut usize,
         batches: &mut usize,
     ) {
-        if self.world_access.exists(chunk_pos) {
+        if self.world_access.exists(key) {
             return;
         }
 
-        let chunk = self.world_access.insert_initial_chunk(chunk_pos);
+        let chunk = self.world_access.insert_initial_chunk(key);
         chunk.set_state(ChunkState::InGenerationQueue);
-        let priority = viewpoint.priority(chunk_pos, JobType::Generation);
+        let priority = viewpoint.priority(key.pos, JobType::Generation);
         self.generation_job_batch
             .push((ChunkLoaderJob::GenerateChunk(chunk), priority));
 
@@ -472,7 +468,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
                     .is_some_and(|previous| previous.contains(&y))
                 {
                     self.enqueue_generation(
-                        ChunkPos::new(column.x(), y, column.z()),
+                        ChunkKey::level0(ChunkPos::new(column.x(), y, column.z())),
                         &viewpoint,
                         &mut total_enqueued,
                         &mut batches,
@@ -491,7 +487,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
                 self.column_chunk_ranges.insert(column, range);
                 for y in self.load_rows(column, current_chunk_pos.y()).unwrap() {
                     self.enqueue_generation(
-                        ChunkPos::new(column.x(), y, column.z()),
+                        ChunkKey::level0(ChunkPos::new(column.x(), y, column.z())),
                         &viewpoint,
                         &mut total_enqueued,
                         &mut batches,
@@ -523,7 +519,7 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
                 .flatten();
             for y in rows {
                 if !kept_rows.as_ref().is_some_and(|kept| kept.contains(&y)) {
-                    unload_batch.push(ChunkPos::new(column.x(), y, column.z()));
+                    unload_batch.push(ChunkKey::level0(ChunkPos::new(column.x(), y, column.z())));
                 }
             }
         });
@@ -598,9 +594,9 @@ pub enum ChunkLoaderJob {
 }
 
 impl ChunkLoaderJob {
-    pub fn pos(&self) -> ChunkPos {
+    pub fn key(&self) -> ChunkKey {
         match self {
-            ChunkLoaderJob::GenerateChunk(chunk) | ChunkLoaderJob::GenerateMesh(chunk) => chunk.pos,
+            ChunkLoaderJob::GenerateChunk(chunk) | ChunkLoaderJob::GenerateMesh(chunk) => chunk.key,
         }
     }
 }
@@ -665,7 +661,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
             .record(queued_at.elapsed());
 
         let start = Instant::now();
-        let data = self.world_generator.generate_chunk(chunk.pos);
+        let data = self.world_generator.generate_chunk(chunk.key.pos);
         PIPELINE_COUNTERS.record_generation(start.elapsed());
 
         let mut ready_for_meshing = std::mem::take(&mut self.ready_for_meshing);
@@ -681,7 +677,10 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
     /// Queues a meshing job, unless another thread already queued one for this chunk.
     fn enqueue_meshing(&self, chunk: ChunkHandle) {
         if chunk.try_transition(ChunkState::Loaded, ChunkState::InMeshingQueue) {
-            let priority = self.viewpoint.load().priority(chunk.pos, JobType::Meshing);
+            let priority = self
+                .viewpoint
+                .load()
+                .priority(chunk.key.pos, JobType::Meshing);
             self.job_queue
                 .push(ChunkLoaderJob::GenerateMesh(chunk), priority);
         }
@@ -700,7 +699,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
         let start = Instant::now();
         let input = match self
             .chunk_access
-            .create_mesh_input(chunk.pos, self.mesh_generator.block_database())
+            .create_mesh_input(chunk.key, self.mesh_generator.block_database())
         {
             Ok(input) => input,
             Err(err) => {
@@ -729,7 +728,7 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
                     MeshGeneratorInputError::Fatal(err) => {
                         log::error!(
                             "Failed to create mesh input for chunk {:?}: {:?}",
-                            chunk.pos,
+                            chunk.key,
                             err
                         );
                     }

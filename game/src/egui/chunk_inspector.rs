@@ -5,7 +5,7 @@ use engine::{
     math::aabb::AABB,
     voxels::{
         chunk::{CHUNK_SIZE, Chunk, ChunkData, ChunkState, IChunkRenderState},
-        coord::ChunkPos,
+        coord::{ChunkKey, ChunkPos},
         voxel::Voxel,
     },
 };
@@ -99,7 +99,7 @@ pub fn draw_chunk_inspector_ui(
         ui.separator();
         ui.label(format!("Selected: {:?}", selected));
 
-        let Some(chunk) = world.chunks.get(&selected) else {
+        let Some(chunk) = world.chunks.get(&ChunkKey::level0(selected)) else {
             ui.colored_label(egui::Color32::YELLOW, "Chunk not present in world map");
             return;
         };
@@ -125,7 +125,7 @@ pub fn draw_chunk_inspector_ui(
             }
         }
 
-        if let Some(render_state) = world_renderer.chunk_render_state(selected) {
+        if let Some(render_state) = world_renderer.chunk_render_state(ChunkKey::level0(selected)) {
             ui.separator();
             ui.label("Render:");
             ui.label(format!("GPU chunk id: {}", render_state.chunk_gpu_id()));
@@ -153,7 +153,7 @@ fn is_pointer_over_egui_window(context: &egui::Context) -> bool {
 }
 
 fn log_selected_chunk(world: &RenderWorld, world_renderer: &WorldRenderer, pos: ChunkPos) {
-    let Some(chunk) = world.chunks.get(&pos) else {
+    let Some(chunk) = world.chunks.get(&ChunkKey::level0(pos)) else {
         log::info!("{:?}: not present", pos);
         return;
     };
@@ -166,7 +166,7 @@ fn log_selected_chunk(world: &RenderWorld, world_renderer: &WorldRenderer, pos: 
         chunk.neighbor_state.load()
     );
 
-    if let Some(render_state) = world_renderer.chunk_render_state(pos) {
+    if let Some(render_state) = world_renderer.chunk_render_state(ChunkKey::level0(pos)) {
         msg.push_str(&format!(
             ", gpu_id={}, faces_bytes={}",
             render_state.chunk_gpu_id(),
@@ -295,13 +295,14 @@ fn pick_by_aabb_intersection(
 
     // This is a brute force search; could be optimized with an octree or similar structure
     for entry in world.chunks.iter() {
-        if !is_pickable_render_chunk(entry.value(), skip_empty_chunks) {
+        let key = *entry.key();
+        if key.level != 0 || !is_pickable_render_chunk(entry.value(), skip_empty_chunks) {
             continue;
         }
 
-        let pos = *entry.key();
+        let pos = key.pos;
         let (_label, aabb) =
-            chunk_pick_aabb(pos, world_renderer.chunk_render_state(pos), use_mesh_aabb);
+            chunk_pick_aabb(pos, world_renderer.chunk_render_state(key), use_mesh_aabb);
 
         if let Some(t) = ray_aabb_tmin(origin, dir, &aabb)
             && t >= 0.0
@@ -408,7 +409,7 @@ fn pick_first_existing_chunk(
         }
 
         let pos = ChunkPos(cell);
-        let Some(chunk) = world.chunks.get(&pos) else {
+        let Some(chunk) = world.chunks.get(&ChunkKey::level0(pos)) else {
             continue;
         };
 
@@ -416,8 +417,11 @@ fn pick_first_existing_chunk(
             continue;
         }
 
-        let (_label, aabb) =
-            chunk_pick_aabb(pos, world_renderer.chunk_render_state(pos), use_mesh_aabb);
+        let (_label, aabb) = chunk_pick_aabb(
+            pos,
+            world_renderer.chunk_render_state(ChunkKey::level0(pos)),
+            use_mesh_aabb,
+        );
         if let Some(t) = ray_aabb_tmin(origin, dir, &aabb)
             && t >= 0.0
             && t <= max_distance

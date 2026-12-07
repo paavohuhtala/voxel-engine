@@ -22,7 +22,7 @@ use engine::{
     math::aabb::AABB,
     voxels::{
         chunk::{CHUNK_SIZE, ChunkState},
-        coord::{ChunkPos, WorldPosF},
+        coord::{ChunkKey, ChunkPos, WorldPosF},
     },
     world::WorldChunks,
     world_stats::{
@@ -539,12 +539,15 @@ fn count_surrounding_not_ready(world: &RenderWorld, position: Vec3) -> u32 {
         for y in -SURROUNDING_RADIUS..=SURROUNDING_RADIUS {
             for z in -SURROUNDING_RADIUS..=SURROUNDING_RADIUS {
                 let pos = ChunkPos(center.0 + IVec3::new(x, y, z));
-                let ready = world.chunks.get(&pos).is_some_and(|chunk| {
-                    matches!(
-                        chunk.state.load(),
-                        ChunkState::Ready | ChunkState::ReadyEmpty
-                    )
-                });
+                let ready = world
+                    .chunks
+                    .get(&ChunkKey::level0(pos))
+                    .is_some_and(|chunk| {
+                        matches!(
+                            chunk.state.load(),
+                            ChunkState::Ready | ChunkState::ReadyEmpty
+                        )
+                    });
                 if !ready {
                     missing += 1;
                 }
@@ -934,14 +937,13 @@ impl VisibilitySampler {
                     }
 
                     // Missing chunks are outside the terrain's rows, and the rows bordering them are never meshed
-                    let will_be_meshed =
-                        chunks
-                            .get(&pos)
-                            .is_some_and(|chunk| match chunk.state.load() {
-                                ChunkState::Ready | ChunkState::ReadyEmpty => false,
-                                ChunkState::Loaded => chunk.neighbor_state.is_ready_for_meshing(),
-                                _ => true,
-                            });
+                    let will_be_meshed = chunks.get(&ChunkKey::level0(pos)).is_some_and(|chunk| {
+                        match chunk.state.load() {
+                            ChunkState::Ready | ChunkState::ReadyEmpty => false,
+                            ChunkState::Loaded => chunk.neighbor_state.is_ready_for_meshing(),
+                            _ => true,
+                        }
+                    });
                     if will_be_meshed {
                         sample.not_ready += 1;
                         if offset.abs().max_element() <= VISIBLE_NEAR_RADIUS {

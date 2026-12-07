@@ -22,7 +22,7 @@ use engine::{
     mesh_generation::chunk_mesh::{ChunkMeshData, PackedVoxelFace},
     voxels::{
         chunk::{ChunkState, IChunkRenderContext, IChunkRenderState},
-        coord::ChunkPos,
+        coord::{ChunkKey, ChunkPos},
     },
     world_stats::PIPELINE_LATENCIES,
 };
@@ -238,7 +238,7 @@ pub struct WorldRenderer {
     post_fx: PostFxRenderer,
     pub texture_manager: TextureManager,
     /// GPU state of every chunk that has a mesh.
-    chunk_render_states: HashMap<ChunkPos, ChunkRenderState>,
+    chunk_render_states: HashMap<ChunkKey, ChunkRenderState>,
     /// Whether to show chunk boundary wireframes for debugging
     pub show_chunk_bounds: bool,
     /// If true, the chunk bounds debug pass draws each chunk's mesh AABB instead of the full chunk.
@@ -273,8 +273,8 @@ impl WorldRenderer {
         let camera_chunk = self.camera_chunk_pos();
         let mut heap: BinaryHeap<DebugChunkCandidate> = BinaryHeap::new();
 
-        for pos in self.chunk_render_states.keys() {
-            let p = pos.0;
+        for key in self.chunk_render_states.keys().filter(|key| key.level == 0) {
+            let p = key.pos.0;
             let dist = (p - camera_chunk).abs().max_element();
             let candidate = DebugChunkCandidate {
                 dist,
@@ -304,8 +304,8 @@ impl WorldRenderer {
         let camera_chunk = self.camera_chunk_pos();
         let mut heap: BinaryHeap<DebugChunkCandidate> = BinaryHeap::new();
 
-        for pos in self.chunk_render_states.keys() {
-            let p = pos.0;
+        for key in self.chunk_render_states.keys().filter(|key| key.level == 0) {
+            let p = key.pos.0;
             let dist = (p - camera_chunk).abs().max_element();
             let candidate = DebugChunkCandidate {
                 dist,
@@ -327,7 +327,10 @@ impl WorldRenderer {
         let mut out = Vec::with_capacity(picked.len());
         for c in picked {
             let pos = IVec3::from_array(c.pos);
-            if let Some(render_state) = self.chunk_render_states.get(&ChunkPos(pos)) {
+            if let Some(render_state) = self
+                .chunk_render_states
+                .get(&ChunkKey::level0(ChunkPos(pos)))
+            {
                 out.push((pos, render_state.mesh.aabb));
             }
         }
@@ -444,8 +447,8 @@ impl WorldRenderer {
         log::info!("Shaders reloaded");
     }
 
-    pub fn chunk_render_state(&self, pos: ChunkPos) -> Option<&ChunkRenderState> {
-        self.chunk_render_states.get(&pos)
+    pub fn chunk_render_state(&self, key: ChunkKey) -> Option<&ChunkRenderState> {
+        self.chunk_render_states.get(&key)
     }
 
     pub fn create_chunk_render_context(&self) -> ChunkRenderContext {
@@ -473,7 +476,7 @@ impl WorldRenderer {
                     }
 
                     for update in chunk_mesh_updates {
-                        let pos = update.handle.pos;
+                        let key = update.handle.key;
                         let target_state = if update.render_state.is_some() {
                             ChunkState::Ready
                         } else {
@@ -494,15 +497,14 @@ impl WorldRenderer {
                             .record(update.handle.created_at.elapsed());
 
                         if let Some(render_state) = update.render_state {
-                            self.chunk_render_states.insert(pos, render_state);
+                            self.chunk_render_states.insert(key, render_state);
                         }
                     }
                 }
-                ChunkLoaderEvent::ChunksUnloaded(positions) => {
+                ChunkLoaderEvent::ChunksUnloaded(keys) => {
                     removed_render_states.extend(
-                        positions
-                            .iter()
-                            .filter_map(|pos| self.chunk_render_states.remove(pos)),
+                        keys.iter()
+                            .filter_map(|key| self.chunk_render_states.remove(key)),
                     );
                 }
                 ChunkLoaderEvent::WorldReset => {

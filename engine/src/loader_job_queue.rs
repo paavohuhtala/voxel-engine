@@ -169,7 +169,7 @@ impl LoaderJobQueue {
             for job_type in [JobType::Meshing, JobType::Generation] {
                 let queue = &queues_for_rank[job_type.index()];
                 while let Some(job) = queue.pop() {
-                    let target = self.bucket_index(viewpoint.rank(job.job.pos()));
+                    let target = self.bucket_index(viewpoint.rank(job.job.key().pos));
                     // Moved jobs only go to later buckets, so this loop ends.
                     if target > index + REQUEUE_SLACK as usize {
                         self.queues[target][job_type.index()].push(job);

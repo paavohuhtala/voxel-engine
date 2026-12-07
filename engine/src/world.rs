@@ -5,14 +5,14 @@ use crate::{
     chunk_loader::{ChunkLoader, ChunkLoaderHandle},
     voxels::{
         chunk::{Chunk, IChunkRenderState},
-        coord::{ChunkPos, WorldPos},
+        coord::{ChunkKey, WorldPos},
         voxel::Voxel,
     },
     world_stats::WorldStatistics,
     worldgen::WorldGenerator,
 };
 
-pub type WorldChunks = dashmap::DashMap<ChunkPos, Chunk, ahash::RandomState>;
+pub type WorldChunks = dashmap::DashMap<ChunkKey, Chunk, ahash::RandomState>;
 
 pub struct World<T: IChunkRenderState = ()> {
     pub chunk_loader: ChunkLoaderHandle<T>,
@@ -48,8 +48,8 @@ impl<T: IChunkRenderState + Send + Sync + 'static> World<T> {
     }
 
     pub fn set_voxel(&self, position: WorldPos, voxel: Voxel) {
-        let chunk_id = position.to_chunk_pos();
-        self.chunks.entry(chunk_id).and_modify(|chunk| {
+        let key = ChunkKey::level0(position.to_chunk_pos());
+        self.chunks.entry(key).and_modify(|chunk| {
             // TODO: Changes to non-existent chunks are silently ignored, is that good?
             // If the chunk hasn't been generated yet, it will be overwritten when generation finishes
             let local_pos = position.to_local_pos();
@@ -58,8 +58,9 @@ impl<T: IChunkRenderState + Send + Sync + 'static> World<T> {
     }
 
     pub fn get_voxel(&self, position: WorldPos) -> Option<Voxel> {
-        let chunk_id = position.to_chunk_pos();
-        let chunk = self.chunks.get(&chunk_id)?;
+        let chunk = self
+            .chunks
+            .get(&ChunkKey::level0(position.to_chunk_pos()))?;
         let local_pos = position.to_local_pos();
         chunk.get_voxel(local_pos)
     }

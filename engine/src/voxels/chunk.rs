@@ -13,7 +13,7 @@ use crossbeam::atomic::AtomicCell;
 use crate::{
     mesh_generation::chunk_mesh::ChunkMeshData,
     voxels::{
-        coord::{ChunkPos, LocalPos},
+        coord::{ChunkKey, LocalPos},
         face::Face,
         packed_chunk::{PackedChunk, Palette},
         unpacked_chunk::UnpackedChunk,
@@ -268,7 +268,7 @@ impl ChunkNeighborState {
 }
 
 pub struct Chunk {
-    pub position: ChunkPos,
+    pub key: ChunkKey,
     pub data: Option<ChunkData>,
     pub state: Arc<AtomicCell<ChunkState>>,
     pub neighbor_state: Arc<ChunkNeighborState>,
@@ -277,7 +277,7 @@ pub struct Chunk {
 
 #[derive(Clone)]
 pub struct ChunkHandle {
-    pub pos: ChunkPos,
+    pub key: ChunkKey,
     state: Arc<AtomicCell<ChunkState>>,
     pub neighbor_state: Arc<ChunkNeighborState>,
     pub created_at: Instant,
@@ -286,7 +286,7 @@ pub struct ChunkHandle {
 impl Debug for ChunkHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChunkHandle")
-            .field("pos", &self.pos)
+            .field("key", &self.key)
             .field("state", &self.state.load())
             .finish()
     }
@@ -370,11 +370,11 @@ impl IChunkRenderState for () {
 }
 
 impl Chunk {
-    pub fn new(position: ChunkPos) -> Self {
+    pub fn new(key: ChunkKey) -> Self {
         CHUNKS_BY_STATE.increment(ChunkState::Initial);
 
         Chunk {
-            position,
+            key,
             data: None,
             state: Arc::new(AtomicCell::new(ChunkState::Initial)),
             neighbor_state: Arc::default(),
@@ -414,7 +414,7 @@ impl Chunk {
 
     pub fn handle(&self) -> ChunkHandle {
         ChunkHandle {
-            pos: self.position,
+            key: self.key,
             state: self.state.clone(),
             neighbor_state: self.neighbor_state.clone(),
             created_at: self.created_at,

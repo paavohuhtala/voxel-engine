@@ -5,7 +5,7 @@ use crate::{
     voxels::{
         border::Border,
         chunk::ChunkState,
-        coord::{ChunkPos, WorldPos},
+        coord::{ChunkKey, ChunkPos, WorldPos},
         face::Face,
         unpacked_chunk::{UnpackedChunk, UnpackedChunkResult},
         voxel::Voxel,
@@ -16,21 +16,19 @@ use crate::{
 // Non-critical errors that can occur during meshing
 #[derive(Error, Debug)]
 pub enum MeshGeneratorWarning {
-    #[error("Tried to mesh chunk at position {position:?} which is not present in the world")]
-    ChunkMissing { position: ChunkPos },
-    #[error(
-        "Tried to mesh chunk at position {position:?} but neighbor at {neighbor_pos:?} is missing"
-    )]
+    #[error("Tried to mesh chunk {key:?} which is not present in the world")]
+    ChunkMissing { key: ChunkKey },
+    #[error("Tried to mesh chunk {key:?} but neighbor {neighbor_key:?} is missing")]
     NeighborMissing {
-        position: ChunkPos,
-        neighbor_pos: ChunkPos,
+        key: ChunkKey,
+        neighbor_key: ChunkKey,
     },
     #[error(
-        "Tried to mesh chunk at position {position:?} but neighbor at {neighbor_pos:?} is in invalid state: {state:?}"
+        "Tried to mesh chunk {key:?} but neighbor {neighbor_key:?} is in invalid state: {state:?}"
     )]
     NeighborInInvalidState {
-        position: ChunkPos,
-        neighbor_pos: ChunkPos,
+        key: ChunkKey,
+        neighbor_key: ChunkKey,
         state: ChunkState,
     },
 }
@@ -72,14 +70,11 @@ impl ChunkMeshGeneratorInput {
 
     pub fn try_from_map(
         chunks: &WorldChunks,
-        center_pos: ChunkPos,
+        key: ChunkKey,
         block_database: &BlockDatabaseSlim,
     ) -> Result<Option<Self>, MeshGeneratorInputError> {
-        let Some(chunk) = chunks.get(&center_pos) else {
-            return Err(MeshGeneratorWarning::ChunkMissing {
-                position: center_pos,
-            }
-            .into());
+        let Some(chunk) = chunks.get(&key) else {
+            return Err(MeshGeneratorWarning::ChunkMissing { key }.into());
         };
 
         // Copy the center now, so we don't have to hold the lock for longer than necessary
@@ -105,19 +100,15 @@ impl ChunkMeshGeneratorInput {
         let mut neighbors_occlude = true;
 
         for (i, face) in Face::all().iter().enumerate() {
-            let neighbor_pos = center_pos.get_neighbor(*face);
-            let Some(neighbor_chunk) = chunks.get(&neighbor_pos) else {
-                return Err(MeshGeneratorWarning::NeighborMissing {
-                    position: center_pos,
-                    neighbor_pos,
-                }
-                .into());
+            let neighbor_key = key.get_neighbor(*face);
+            let Some(neighbor_chunk) = chunks.get(&neighbor_key) else {
+                return Err(MeshGeneratorWarning::NeighborMissing { key, neighbor_key }.into());
             };
 
             if !neighbor_chunk.is_suitable_neighbor_for_meshing() {
                 return Err(MeshGeneratorWarning::NeighborInInvalidState {
-                    position: center_pos,
-                    neighbor_pos,
+                    key,
+                    neighbor_key,
                     state: neighbor_chunk.state.load(),
                 }
                 .into());
@@ -137,7 +128,7 @@ impl ChunkMeshGeneratorInput {
 
         Ok(Some(ChunkMeshGeneratorInput {
             center,
-            center_pos,
+            center_pos: key.pos,
             neighbors,
         }))
     }

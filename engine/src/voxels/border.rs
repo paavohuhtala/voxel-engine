@@ -32,8 +32,8 @@ impl Border {
     pub fn copy_from_chunk(&mut self, chunk: &Chunk, block_database: &BlockDatabaseSlim) {
         let Some(chunk_data) = chunk.data.as_ref() else {
             panic!(
-                "Tried to copy border from chunk at position {:?} which has no data",
-                chunk.position
+                "Tried to copy border from chunk {:?} which has no data",
+                chunk.key
             );
         };
 

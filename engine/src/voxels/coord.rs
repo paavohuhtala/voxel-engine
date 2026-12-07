@@ -162,6 +162,34 @@ impl From<IVec3> for ChunkPos {
     }
 }
 
+/// Identifies a chunk of one level of detail. A level `k` chunk covers 2^k times as many blocks per axis
+/// as a level 0 chunk, and `pos` is in units of level `k` chunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChunkKey {
+    pub level: u8,
+    pub pos: ChunkPos,
+}
+
+impl ChunkKey {
+    #[inline(always)]
+    pub fn new(level: u8, pos: ChunkPos) -> Self {
+        ChunkKey { level, pos }
+    }
+
+    #[inline(always)]
+    pub fn level0(pos: ChunkPos) -> Self {
+        ChunkKey { level: 0, pos }
+    }
+
+    #[inline(always)]
+    pub fn get_neighbor(&self, face: Face) -> ChunkKey {
+        ChunkKey {
+            level: self.level,
+            pos: self.pos.get_neighbor(face),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 /// Identifies a vertical column of chunks: chunk-space x and z, stored in the vector's `x` and `y`.
 pub struct ColumnPos(pub IVec2);

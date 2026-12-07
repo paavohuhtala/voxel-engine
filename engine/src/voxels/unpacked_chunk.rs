@@ -28,10 +28,7 @@ impl UnpackedChunk {
 
     pub fn try_from_chunk(chunk: &Chunk) -> UnpackedChunkResult {
         let Some(chunk_data) = chunk.data.as_ref() else {
-            panic!(
-                "Tried to unpack chunk at position {:?} which has no data",
-                chunk.position
-            );
+            panic!("Tried to unpack chunk {:?} which has no data", chunk.key);
         };
 
         match chunk_data {
