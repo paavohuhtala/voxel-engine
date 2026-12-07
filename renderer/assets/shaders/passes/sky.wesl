@@ -21,9 +21,8 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> FullscreenVertexOutput {
     out.clip_position = vec4<f32>(x, y, 0.0, 1.0);
     out.uv = vec2<f32>(x * 0.5 + 0.5, y * 0.5 + 0.5);
 
-    // Unproject at the near plane (z = 1.0 for reverse-Z), the infinite far plane has w = 0
-    let near_plane_pos = camera.view_proj_inverse * vec4<f32>(x, y, 1.0, 1.0);
-    out.view_dir = near_plane_pos.xyz / near_plane_pos.w - camera.camera_position.xyz;
+    // The infinite far plane (z = 0 for reverse-Z) unprojects to w = 0, so xyz is the view direction
+    out.view_dir = (camera.view_proj_inverse * vec4<f32>(x, y, 0.0, 1.0)).xyz;
 
     return out;
 }
