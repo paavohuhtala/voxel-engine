@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::{
+    assets::blocks::BlockDatabaseSlim,
     voxels::{
         border::Border,
         chunk::ChunkState,
@@ -72,6 +73,7 @@ impl ChunkMeshGeneratorInput {
     pub fn try_from_map(
         chunks: &WorldChunks,
         center_pos: ChunkPos,
+        block_database: &BlockDatabaseSlim,
     ) -> Result<Option<Self>, MeshGeneratorInputError> {
         let Some(chunk) = chunks.get(&center_pos) else {
             return Err(MeshGeneratorWarning::ChunkMissing {
@@ -121,7 +123,7 @@ impl ChunkMeshGeneratorInput {
                 .into());
             }
 
-            neighbors[i].copy_from_chunk(&neighbor_chunk);
+            neighbors[i].copy_from_chunk(&neighbor_chunk, block_database);
             if neighbors_occlude && !neighbors[i].occludes {
                 neighbors_occlude = false;
             }

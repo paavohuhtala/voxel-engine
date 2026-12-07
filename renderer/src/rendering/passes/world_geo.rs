@@ -26,7 +26,8 @@ pub struct WorldGeometryPass {
     reset_culling_bind_group: BindGroup,
     reset_culling_pipeline: ComputePipeline,
     culling_pipeline: ComputePipeline,
-    draw_pipeline: RenderPipeline,
+    opaque_draw_pipeline: RenderPipeline,
+    alpha_cutout_draw_pipeline: RenderPipeline,
 
     quad_indices: GpuBuffer<[u16; 6]>,
 
@@ -205,11 +206,34 @@ impl WorldGeometryPass {
             &chunks_bind_group_layout,
             &culling_bind_group_layout,
         );
-        let draw_pipeline = create_draw_pipeline(
+        let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("World geometry pipeline layout"),
+            bind_group_layouts: &[
+                Some(&camera_bind_group_layout),
+                Some(&chunks_bind_group_layout),
+                Some(&textures_bind_group_layout),
+            ],
+            ..Default::default()
+        });
+        let draw_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("World geometry shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!(concat!(env!("OUT_DIR"), "/world_geo_draw.wgsl")).into(),
+            ),
+        });
+        let opaque_draw_pipeline = create_draw_pipeline(
             device,
-            &camera_bind_group_layout,
-            &chunks_bind_group_layout,
-            &textures_bind_group_layout,
+            &draw_pipeline_layout,
+            &draw_shader,
+            "World geometry opaque pipeline",
+            "fs_main",
+        );
+        let alpha_cutout_draw_pipeline = create_draw_pipeline(
+            device,
+            &draw_pipeline_layout,
+            &draw_shader,
+            "World geometry alpha cutout pipeline",
+            "fs_alpha_cutout",
         );
 
         let quad_indices = GpuBuffer::from_data(
@@ -225,7 +249,8 @@ impl WorldGeometryPass {
             reset_culling_pipeline,
             reset_culling_bind_group,
             culling_pipeline,
-            draw_pipeline,
+            opaque_draw_pipeline,
+            alpha_cutout_draw_pipeline,
             camera_bind_group,
             chunks_bind_group,
             culling_bind_group,
@@ -316,7 +341,7 @@ impl WorldGeometryPass {
             ..Default::default()
         });
 
-        render_pass.set_pipeline(&self.draw_pipeline);
+        render_pass.set_pipeline(&self.opaque_draw_pipeline);
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         render_pass.set_bind_group(1, &self.chunks_bind_group, &[]);
         render_pass.set_bind_group(2, &self.textures_bind_group, &[]);
@@ -325,20 +350,39 @@ impl WorldGeometryPass {
             wgpu::IndexFormat::Uint16,
         );
 
+        self.draw_commands(
+            &mut render_pass,
+            &self.opaque_draw_commands,
+            &self.opaque_draw_command_count,
+            max_draw_count,
+        );
+
+        render_pass.set_pipeline(&self.alpha_cutout_draw_pipeline);
+        self.draw_commands(
+            &mut render_pass,
+            &self.alpha_cutout_draw_commands,
+            &self.alpha_cutout_draw_command_count,
+            max_draw_count,
+        );
+    }
+
+    fn draw_commands(
+        &self,
+        render_pass: &mut wgpu::RenderPass,
+        draw_commands: &GpuBufferArray<DrawIndexedIndirectArgs>,
+        draw_command_count: &GpuBuffer<u32>,
+        max_draw_count: u32,
+    ) {
         if self.enabled_features.multi_draw_indirect_count {
             render_pass.multi_draw_indexed_indirect_count(
-                self.opaque_draw_commands.inner(),
+                draw_commands.inner(),
                 0,
-                self.opaque_draw_command_count.inner(),
+                draw_command_count.inner(),
                 0,
                 max_draw_count,
             );
         } else {
-            render_pass.multi_draw_indexed_indirect(
-                self.opaque_draw_commands.inner(),
-                0,
-                max_draw_count,
-            );
+            render_pass.multi_draw_indexed_indirect(draw_commands.inner(), 0, max_draw_count);
         }
     }
 }
@@ -406,38 +450,23 @@ fn create_draw_command_pipeline(
 
 fn create_draw_pipeline(
     device: &wgpu::Device,
-    camera_bind_group_layout: &wgpu::BindGroupLayout,
-    chunks_bind_group_layout: &wgpu::BindGroupLayout,
-    textures_bind_group_layout: &wgpu::BindGroupLayout,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    label: &str,
+    fragment_entry_point: &str,
 ) -> RenderPipeline {
-    let source = include_str!(concat!(env!("OUT_DIR"), "/world_geo_draw.wgsl"));
-    let module = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("World geometry shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-
-    let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("World geometry pipeline layout"),
-        bind_group_layouts: &[
-            Some(camera_bind_group_layout),
-            Some(chunks_bind_group_layout),
-            Some(textures_bind_group_layout),
-        ],
-        ..Default::default()
-    });
-
     device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("World geometry pipeline"),
-        layout: Some(&draw_pipeline_layout),
+        label: Some(label),
+        layout: Some(layout),
         vertex: VertexState {
-            module: &module,
+            module,
             entry_point: Some("vs_main"),
             buffers: &[],
             compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
+            module,
+            entry_point: Some(fragment_entry_point),
             targets: &[Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::Bgra8UnormSrgb,
                 blend: Some(wgpu::BlendState::REPLACE),

@@ -1,10 +1,13 @@
 use std::hint::unreachable_unchecked;
 
-use crate::voxels::{
-    chunk::{CHUNK_SIZE, Chunk, ChunkData},
-    coord::LocalPos,
-    face::Face,
-    voxel::Voxel,
+use crate::{
+    assets::blocks::BlockDatabaseSlim,
+    voxels::{
+        chunk::{CHUNK_SIZE, Chunk, ChunkData},
+        coord::LocalPos,
+        face::Face,
+        voxel::Voxel,
+    },
 };
 
 const BORDER_VOLUME: usize = CHUNK_SIZE as usize * CHUNK_SIZE as usize;
@@ -12,7 +15,7 @@ const BORDER_VOLUME: usize = CHUNK_SIZE as usize * CHUNK_SIZE as usize;
 // Represents the border voxels of a chunk. Used for meshing with neighboring chunks.
 pub struct Border {
     orientation: Face,
-    /// Set to true if all voxels in this border are non-transparent
+    /// Set to true if all voxels in this border are opaque
     pub occludes: bool,
     voxels: [Voxel; BORDER_VOLUME],
 }
@@ -26,7 +29,7 @@ impl Border {
         }
     }
 
-    pub fn copy_from_chunk(&mut self, chunk: &Chunk) {
+    pub fn copy_from_chunk(&mut self, chunk: &Chunk, block_database: &BlockDatabaseSlim) {
         let Some(chunk_data) = chunk.data.as_ref() else {
             panic!(
                 "Tried to copy border from chunk at position {:?} which has no data",
@@ -37,7 +40,7 @@ impl Border {
         match chunk_data {
             ChunkData::Solid(voxel) => {
                 self.voxels.fill(*voxel);
-                self.occludes = !voxel.is_transparent();
+                self.occludes = block_database.is_opaque(*voxel);
             }
             ChunkData::Packed(packed) => {
                 let mut occludes = true;
@@ -56,7 +59,7 @@ impl Border {
                         if let Some(voxel) = packed.get_voxel(local_pos) {
                             let target_index = (y as usize) * (CHUNK_SIZE as usize) + (x as usize);
                             self.voxels[target_index] = voxel;
-                            if occludes && voxel.is_transparent() {
+                            if occludes && !block_database.is_opaque(voxel) {
                                 occludes = false;
                             }
                         } else {

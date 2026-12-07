@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    assets::blocks::BlockDatabaseSlim,
+    assets::{blocks::BlockDatabaseSlim, world_textures::TextureTransparency},
     math::{
         axis::Axis,
         basis::Basis,
@@ -49,6 +49,10 @@ impl GreedyMesher {
         GreedyMesher { block_database }
     }
 
+    pub fn block_database(&self) -> &BlockDatabaseSlim {
+        &self.block_database
+    }
+
     #[profiling::function]
     pub fn generate_mesh(&self, input: &ChunkMeshGeneratorInput) -> ChunkMeshData {
         let mut chunk_mesh_data = ChunkMeshData::from_position(input.center_pos);
@@ -81,19 +85,28 @@ impl GreedyMesher {
         d_axis: Axis,
     ) {
         let basis = Basis::new(d_axis.u_axis(), d_axis.v_axis(), d_axis);
-        let mut mask: Mask = [MaskEntry::Empty; MASK_SIZE];
+        let mut positive_mask: Mask = [MaskEntry::Empty; MASK_SIZE];
+        let mut negative_mask: Mask = [MaskEntry::Empty; MASK_SIZE];
 
         // Iterate across the depth of the chunk along the current axis
         // Note that this is an inclusive range to handle the back faces of the last layer
         for depth in 0..=(CHUNK_SIZE as i32) {
-            self.create_mask_for_slice(&mut mask, input, basis, depth);
-            self.create_faces_at_depth(&mut mask, mesh_data, basis, depth);
+            self.create_masks_for_slice(
+                &mut positive_mask,
+                &mut negative_mask,
+                input,
+                basis,
+                depth,
+            );
+            self.create_faces_at_depth(&mut positive_mask, mesh_data, basis, depth);
+            self.create_faces_at_depth(&mut negative_mask, mesh_data, basis, depth);
         }
     }
 
-    fn create_mask_for_slice(
+    fn create_masks_for_slice(
         &self,
-        mask: &mut Mask,
+        positive_mask: &mut Mask,
+        negative_mask: &mut Mask,
         input: &ChunkMeshGeneratorInput,
         basis: Basis,
         depth: i32,
@@ -107,42 +120,35 @@ impl GreedyMesher {
                 let back = pos.to_world();
                 let voxel_front = self.get_voxel(input, front);
                 let voxel_back = self.get_voxel(input, back);
+                let index = (v * N + u) as usize;
 
-                let entry = match (voxel_front, voxel_back) {
-                    // Voxel's front face is exposed
-                    (Some(voxel), None) => {
-                        // Only generate if the voxel belongs to the current chunk
-                        if depth - 1 < 0 {
-                            MaskEntry::Empty
-                        } else {
-                            let ao = self.calculate_face_ao(input, pos, FaceDirection::Positive);
-                            MaskEntry::VoxelFace {
-                                voxel,
-                                direction: FaceDirection::Positive,
-                                ao,
-                            }
+                // Faces are only generated for voxels that belong to the current chunk
+                positive_mask[index] = match voxel_front {
+                    Some(voxel) if depth > 0 && !self.is_opaque(voxel_back) => {
+                        MaskEntry::VoxelFace {
+                            voxel,
+                            direction: FaceDirection::Positive,
+                            ao: self.calculate_face_ao(input, pos, FaceDirection::Positive),
                         }
                     }
-                    // Voxel's back face is exposed
-                    (None, Some(voxel)) => {
-                        // Only generate if the voxel belongs to the current chunk
-                        if depth >= N {
-                            MaskEntry::Empty
-                        } else {
-                            let ao = self.calculate_face_ao(input, pos, FaceDirection::Negative);
-                            MaskEntry::VoxelFace {
-                                voxel,
-                                direction: FaceDirection::Negative,
-                                ao,
-                            }
-                        }
-                    }
-                    // Both faces of the voxel are either exposed or hidden, skip
                     _ => MaskEntry::Empty,
                 };
-                mask[(v * N + u) as usize] = entry;
+                negative_mask[index] = match voxel_back {
+                    Some(voxel) if depth < N && !self.is_opaque(voxel_front) => {
+                        MaskEntry::VoxelFace {
+                            voxel,
+                            direction: FaceDirection::Negative,
+                            ao: self.calculate_face_ao(input, pos, FaceDirection::Negative),
+                        }
+                    }
+                    _ => MaskEntry::Empty,
+                };
             }
         }
+    }
+
+    fn is_opaque(&self, voxel: Option<Voxel>) -> bool {
+        voxel.is_some_and(|voxel| self.block_database.is_opaque(voxel))
     }
 
     fn create_faces_at_depth(
@@ -244,11 +250,11 @@ impl GreedyMesher {
             (Axis::Z, FaceDirection::Negative) => Face::Back,
         };
 
-        let texture_index = self
+        let block = self
             .block_database
-            .get_texture_indices(voxel.block_type_id())
-            .expect("Expected to find block definition")
-            .get_face_index(face);
+            .get(voxel.block_type_id())
+            .expect("Expected to find block definition");
+        let texture_index = block.texture_indices.get_face_index(face);
 
         let diagonal = if (ao[0] + ao[2]) < (ao[1] + ao[3]) {
             FaceDiagonal::BottomLeftToTopRight
@@ -256,16 +262,20 @@ impl GreedyMesher {
             FaceDiagonal::TopLeftToBottomRight
         };
 
-        chunk_mesh_data
-            .opaque_faces
-            .push(PackedVoxelFace::from(VoxelFace {
-                position: origin.to_world(),
-                face_direction: face,
-                size,
-                ambient_occlusion: ao,
-                flip_diagonal: diagonal == FaceDiagonal::TopLeftToBottomRight,
-                texture_index,
-            }))
+        let faces = if block.transparency == TextureTransparency::Opaque {
+            &mut chunk_mesh_data.opaque_faces
+        } else {
+            &mut chunk_mesh_data.alpha_cutout_faces
+        };
+
+        faces.push(PackedVoxelFace::from(VoxelFace {
+            position: origin.to_world(),
+            face_direction: face,
+            size,
+            ambient_occlusion: ao,
+            flip_diagonal: diagonal == FaceDiagonal::TopLeftToBottomRight,
+            texture_index,
+        }))
     }
 
     fn calculate_face_ao(
@@ -344,16 +354,39 @@ mod tests {
 
     use super::*;
     use crate::{
-        assets::{blocks::TextureIndices, world_textures::WorldTextureHandle},
+        assets::{
+            blocks::TextureIndices,
+            world_textures::{TextureTransparency, WorldTextureHandle},
+        },
         voxels::{coord::ChunkPos, voxel::Voxel},
     };
     use glam::{IVec3, U8Vec2, U8Vec3};
 
     fn create_test_block_database() -> Arc<BlockDatabaseSlim> {
         let mut db = BlockDatabaseSlim::new();
-        db.add_block(TextureIndices::new_single(WorldTextureHandle(0)));
-        db.add_block(TextureIndices::new_single(WorldTextureHandle(1)));
+        db.add_block(
+            TextureIndices::new_single(WorldTextureHandle(0)),
+            TextureTransparency::Opaque,
+        );
+        db.add_block(
+            TextureIndices::new_single(WorldTextureHandle(1)),
+            TextureTransparency::Opaque,
+        );
+        db.add_block(
+            TextureIndices::new_single(WorldTextureHandle(2)),
+            TextureTransparency::AlphaCutout,
+        );
         Arc::new(db)
+    }
+
+    const OPAQUE_VOXEL: Voxel = Voxel::from_type(1);
+    const CUTOUT_VOXEL: Voxel = Voxel::from_type(2);
+
+    fn count_faces(faces: &[PackedVoxelFace], direction: Face) -> usize {
+        faces
+            .iter()
+            .filter(|face| face.unpack().face_direction == direction)
+            .count()
     }
 
     #[test]
@@ -441,6 +474,48 @@ mod tests {
         assert_eq!(bottom_face.size, U8Vec2::new(1, 2));
         assert_eq!(front_face.size, U8Vec2::new(2, 1));
         assert_eq!(back_face.size, U8Vec2::new(2, 1));
+    }
+
+    #[test]
+    fn test_opaque_face_next_to_cutout_is_visible() {
+        let mesher = GreedyMesher::new(create_test_block_database());
+        let center_pos = ChunkPos::new(0, 0, 0);
+        let mut input = ChunkMeshGeneratorInput::new_empty(center_pos);
+        input.set_voxel(
+            center_pos.origin() + WorldPos::from(IVec3::new(1, 1, 1)),
+            CUTOUT_VOXEL,
+        );
+        input.set_voxel(
+            center_pos.origin() + WorldPos::from(IVec3::new(2, 1, 1)),
+            OPAQUE_VOXEL,
+        );
+
+        let mesh = mesher.generate_mesh(&input);
+
+        assert_eq!(mesh.opaque_faces.len(), 6);
+        assert_eq!(mesh.alpha_cutout_faces.len(), 5);
+        assert_eq!(count_faces(&mesh.alpha_cutout_faces, Face::Right), 0);
+    }
+
+    #[test]
+    fn test_faces_between_cutout_voxels_are_visible() {
+        let mesher = GreedyMesher::new(create_test_block_database());
+        let center_pos = ChunkPos::new(0, 0, 0);
+        let mut input = ChunkMeshGeneratorInput::new_empty(center_pos);
+        input.set_voxel(
+            center_pos.origin() + WorldPos::from(IVec3::new(1, 1, 1)),
+            CUTOUT_VOXEL,
+        );
+        input.set_voxel(
+            center_pos.origin() + WorldPos::from(IVec3::new(2, 1, 1)),
+            CUTOUT_VOXEL,
+        );
+
+        let mesh = mesher.generate_mesh(&input);
+
+        assert!(mesh.opaque_faces.is_empty());
+        assert_eq!(count_faces(&mesh.alpha_cutout_faces, Face::Left), 2);
+        assert_eq!(count_faces(&mesh.alpha_cutout_faces, Face::Right), 2);
     }
 
     // TODO: Add more tests for AO correctness and complex shapes

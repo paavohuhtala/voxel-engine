@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{
     assets::world_textures::{TextureTransparency, WorldTextureHandle, WorldTextures},
-    voxels::face::Face,
+    voxels::{face::Face, voxel::Voxel},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,6 +15,7 @@ pub struct BlockDatabaseEntry {
     pub id: BlockTypeId,
     pub name: String,
     pub texture_indices: Option<TextureIndices>,
+    pub transparency: TextureTransparency,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,6 +134,7 @@ impl BlockDatabase {
             id: BlockTypeId(block.id),
             name: block.name,
             texture_indices: indices,
+            transparency,
         };
 
         self.blocks.push(block_entry);
@@ -164,9 +166,15 @@ impl Default for BlockDatabase {
     }
 }
 
-// Minimal version of block database for use in voxel meshing where only block ID -> texture index mapping is needed
+#[derive(Debug, Clone, Copy)]
+pub struct BlockDatabaseSlimEntry {
+    pub texture_indices: TextureIndices,
+    pub transparency: TextureTransparency,
+}
+
+// Minimal version of block database for use in voxel meshing
 pub struct BlockDatabaseSlim {
-    blocks: Vec<TextureIndices>,
+    blocks: Vec<BlockDatabaseSlimEntry>,
 }
 
 impl BlockDatabaseSlim {
@@ -175,8 +183,15 @@ impl BlockDatabaseSlim {
     }
 
     /// This is only for testing purposes - in normal operation, BlockDatabaseSlim is always created from a full BlockDatabase
-    pub fn add_block(&mut self, indices: TextureIndices) -> BlockTypeId {
-        self.blocks.push(indices);
+    pub fn add_block(
+        &mut self,
+        texture_indices: TextureIndices,
+        transparency: TextureTransparency,
+    ) -> BlockTypeId {
+        self.blocks.push(BlockDatabaseSlimEntry {
+            texture_indices,
+            transparency,
+        });
         BlockTypeId((self.blocks.len() - 1) as u16)
     }
 
@@ -184,16 +199,25 @@ impl BlockDatabaseSlim {
         let blocks = db
             .blocks
             .iter()
-            .map(|b| {
-                b.texture_indices
-                    .unwrap_or(TextureIndices::new_single(WorldTextureHandle::ERROR))
+            .map(|b| BlockDatabaseSlimEntry {
+                texture_indices: b
+                    .texture_indices
+                    .unwrap_or(TextureIndices::new_single(WorldTextureHandle::ERROR)),
+                transparency: b.transparency,
             })
             .collect::<Vec<_>>();
         BlockDatabaseSlim { blocks }
     }
 
-    pub fn get_texture_indices(&self, id: BlockTypeId) -> Option<&TextureIndices> {
+    pub fn get(&self, id: BlockTypeId) -> Option<&BlockDatabaseSlimEntry> {
         self.blocks.get(id.0 as usize)
+    }
+
+    pub fn is_opaque(&self, voxel: Voxel) -> bool {
+        voxel != Voxel::AIR
+            && self
+                .get(voxel.block_type_id())
+                .is_some_and(|block| block.transparency == TextureTransparency::Opaque)
     }
 }
 

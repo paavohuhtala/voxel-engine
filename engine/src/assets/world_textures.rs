@@ -11,7 +11,7 @@ impl WorldTextureHandle {
     pub const ERROR: Self = WorldTextureHandle(0);
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum TextureTransparency {
     Opaque = 0,
     AlphaCutout,

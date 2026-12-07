@@ -32,11 +32,6 @@ impl Voxel {
     pub const TREE_TRUNK: Voxel = Voxel::from_type(4);
     pub const TREE_LEAVES: Voxel = Voxel::from_type(5);
 
-    pub const fn is_transparent(&self) -> bool {
-        // TODO: Support other transparent block types
-        self.block_type() == Self::AIR.block_type()
-    }
-
     pub const fn block_type_id(&self) -> BlockTypeId {
         BlockTypeId(self.block_type())
     }

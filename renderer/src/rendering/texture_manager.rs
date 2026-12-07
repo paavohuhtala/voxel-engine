@@ -104,8 +104,13 @@ impl TextureManager {
         }
     }
 
-    fn upload_texture(&mut self, texture_index: u16, image: &RgbaImage) -> u16 {
-        let mipmaps = self.generate_mipmaps(image);
+    fn upload_texture(
+        &mut self,
+        texture_index: u16,
+        image: &RgbaImage,
+        transparency: TextureTransparency,
+    ) -> u16 {
+        let mipmaps = generate_mipmaps(image, transparency);
 
         for (mip_level, image) in mipmaps.iter().enumerate() {
             let (width, height) = image.dimensions();
@@ -139,17 +144,6 @@ impl TextureManager {
         texture_index
     }
 
-    fn generate_mipmaps(&self, image: &RgbaImage) -> [RgbaImage; MIP_LAYERS] {
-        array::from_fn(|i| {
-            if i == 0 {
-                return image.clone();
-            }
-
-            let size = MIP_SIZES[i];
-            imageops::resize(image, size, size, FilterType::Triangle)
-        })
-    }
-
     fn upload_texture_attributes(&mut self) {
         self.texture_attributes_buffer
             .write_data(&self.texture_attributes);
@@ -157,7 +151,7 @@ impl TextureManager {
 
     pub fn load_all_textures(&mut self, world_textures: &WorldTextures) -> anyhow::Result<()> {
         for (index, texture) in world_textures.textures.iter().enumerate() {
-            self.upload_texture(index as u16, &texture.data);
+            self.upload_texture(index as u16, &texture.data, texture.transparency);
             self.texture_attributes
                 .push(TextureAttributes::from_transparency(texture.transparency));
         }
@@ -177,5 +171,92 @@ impl TextureManager {
 
     pub fn texture_attributes_buffer(&self) -> &GpuBufferArray<TextureAttributes> {
         &self.texture_attributes_buffer
+    }
+}
+
+fn generate_mipmaps(
+    image: &RgbaImage,
+    transparency: TextureTransparency,
+) -> [RgbaImage; MIP_LAYERS] {
+    if transparency == TextureTransparency::Opaque {
+        return array::from_fn(|i| {
+            if i == 0 {
+                return image.clone();
+            }
+
+            let size = MIP_SIZES[i];
+            imageops::resize(image, size, size, FilterType::Triangle)
+        });
+    }
+
+    // Filtering premultiplied colors keeps the color of fully transparent pixels from bleeding into the mips
+    let premultiplied = premultiply_alpha(image);
+    let base_alpha_coverage = alpha_cutout_coverage(image, 1.0);
+
+    array::from_fn(|i| {
+        if i == 0 {
+            return image.clone();
+        }
+
+        let size = MIP_SIZES[i];
+        let mut mip = imageops::resize(&premultiplied, size, size, FilterType::Triangle);
+        unpremultiply_alpha(&mut mip);
+        if transparency == TextureTransparency::AlphaCutout {
+            scale_alpha_to_coverage(&mut mip, base_alpha_coverage);
+        }
+        mip
+    })
+}
+
+fn premultiply_alpha(image: &RgbaImage) -> RgbaImage {
+    let mut premultiplied = image.clone();
+    for pixel in premultiplied.pixels_mut() {
+        let alpha = pixel[3] as u32;
+        for channel in &mut pixel.0[..3] {
+            *channel = ((*channel as u32 * alpha + 127) / 255) as u8;
+        }
+    }
+    premultiplied
+}
+
+fn unpremultiply_alpha(image: &mut RgbaImage) {
+    for pixel in image.pixels_mut() {
+        let alpha = pixel[3] as u32;
+        if alpha == 0 {
+            continue;
+        }
+        for channel in &mut pixel.0[..3] {
+            *channel = ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+        }
+    }
+}
+
+/// Matches the `alpha < 0.5` discard in `world_geo_draw.wesl`
+const ALPHA_CUTOUT_THRESHOLD: f32 = 127.5;
+
+fn alpha_cutout_coverage(image: &RgbaImage, alpha_scale: f32) -> f32 {
+    let covered_pixels = image
+        .pixels()
+        .filter(|pixel| (pixel[3] as f32 * alpha_scale).round() >= ALPHA_CUTOUT_THRESHOLD)
+        .count();
+    covered_pixels as f32 / image.pixels().len() as f32
+}
+
+/// Scales alpha so that the share of pixels passing the alpha test matches `target_coverage`,
+/// which keeps alpha-cutout geometry from thinning out at lower mip levels.
+fn scale_alpha_to_coverage(image: &mut RgbaImage, target_coverage: f32) {
+    let mut low_scale = 0.0;
+    let mut high_scale = 255.0;
+    for _ in 0..16 {
+        let scale = (low_scale + high_scale) / 2.0;
+        if alpha_cutout_coverage(image, scale) < target_coverage {
+            low_scale = scale;
+        } else {
+            high_scale = scale;
+        }
+    }
+
+    for pixel in image.pixels_mut() {
+        pixel[3] = (pixel[3] as f32 * high_scale).round().min(255.0) as u8;
     }
 }

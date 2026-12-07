@@ -65,6 +65,7 @@ pub trait WorldAccess: Send + Sync {
     fn create_mesh_input(
         &self,
         pos: ChunkPos,
+        block_database: &BlockDatabaseSlim,
     ) -> Result<Option<ChunkMeshGeneratorInput>, MeshGeneratorInputError>;
     /// Inserts voxel data to the chunk and updates its state and neighbor mask.
     /// Also propagates neighbor-ready bits to neighboring chunks.
@@ -118,8 +119,9 @@ impl WorldAccess for WorldChunks {
     fn create_mesh_input(
         &self,
         pos: ChunkPos,
+        block_database: &BlockDatabaseSlim,
     ) -> Result<Option<ChunkMeshGeneratorInput>, MeshGeneratorInputError> {
-        ChunkMeshGeneratorInput::try_from_map(self, pos)
+        ChunkMeshGeneratorInput::try_from_map(self, pos, block_database)
     }
 
     #[profiling::function]
@@ -736,7 +738,10 @@ impl<T: IChunkRenderState> ChunkLoaderWorker<T> {
             .record(queued_at.elapsed());
 
         let start = Instant::now();
-        let input = match self.chunk_access.create_mesh_input(chunk.pos) {
+        let input = match self
+            .chunk_access
+            .create_mesh_input(chunk.pos, self.mesh_generator.block_database())
+        {
             Ok(input) => input,
             Err(err) => {
                 // We failed to create mesh input, handle the error

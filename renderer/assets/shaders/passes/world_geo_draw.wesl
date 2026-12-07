@@ -214,6 +214,20 @@ var<private> debug_face_colors: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let texture_color = textureSampleSharp(input.uv, input.texture_index);
+    return vec4<f32>(shade_face(input, texture_color.rgb), 1.0);
+}
+
+@fragment
+fn fs_alpha_cutout(input: VertexOutput) -> @location(0) vec4<f32> {
+    let texture_color = textureSampleSharp(input.uv, input.texture_index);
+    if (texture_color.a < 0.5) {
+        discard;
+    }
+    return vec4<f32>(shade_face(input, texture_color.rgb), 1.0);
+}
+
+fn shade_face(input: VertexOutput, texture_color: vec3<f32>) -> vec3<f32> {
     let uv = input.uv;
     var border_factor = 0.0;
     if (uv.x < 0.05 || uv.x > 0.95 || uv.y < 0.05 || uv.y > 0.95) {
@@ -224,7 +238,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let ao_factor = mix(1.0, 0.2, ambient_occlusion);
 
     let debug_color = debug_face_colors[input.face_id];
-    let texture_color = textureSampleSharp(uv, input.texture_index).rgb;
     let primary_color = select(
         texture_color * input.light_factor,
         debug_color,
@@ -234,8 +247,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let with_lighting = primary_color * ao_factor;
     // TODO: borders currently do nothing, add render settings uniform and allow toggling borders
     let with_borders = mix(with_lighting, with_lighting, border_factor);
-    let final_color = apply_distance_fog(with_borders, input.world_position, camera);
-    return vec4<f32>(final_color, 1.0);
+    return apply_distance_fog(with_borders, input.world_position, camera);
 }
 
 // Samples a texture with pixel-perfect results, while maintaining correct derivatives for mipmapping / anisotropic filtering
