@@ -1,3 +1,1 @@
-pub mod fxaa;
-pub mod noise;
-mod postfx_pass;
+pub mod postfx_pass;

@@ -20,7 +20,12 @@ pub struct EguiInstance {
 }
 
 impl EguiInstance {
-    pub fn new(window: Arc<Window>, device: &Device, queue: &Queue) -> Self {
+    pub fn new(
+        window: Arc<Window>,
+        device: &Device,
+        queue: &Queue,
+        surface_format: egui_wgpu::wgpu::TextureFormat,
+    ) -> Self {
         let egui = Context::default();
         egui.set_visuals({
             let mut visuals = egui::Visuals::dark();
@@ -36,11 +41,7 @@ impl EguiInstance {
             None,
             Some(2 * 1024),
         );
-        let renderer = Renderer::new(
-            device,
-            egui_wgpu::wgpu::TextureFormat::Bgra8UnormSrgb,
-            RendererOptions::default(),
-        );
+        let renderer = Renderer::new(device, surface_format, RendererOptions::default());
 
         EguiInstance {
             device: device.clone(),

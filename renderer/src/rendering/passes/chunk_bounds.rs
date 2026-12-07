@@ -9,7 +9,7 @@ use crate::rendering::{
     memory::typed_buffer::GpuBuffer,
     render_camera::CameraUniform,
     shaders::{ShaderLibrary, shader_id::ShaderId},
-    texture::DepthTexture,
+    texture::{DepthTexture, SCENE_TEXTURE_FORMAT},
     util::bind_group_builder::BindGroupBuilder,
 };
 
@@ -302,7 +302,7 @@ fn create_pipeline(
             module,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                format: SCENE_TEXTURE_FORMAT,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],

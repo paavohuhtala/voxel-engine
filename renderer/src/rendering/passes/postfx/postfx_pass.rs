@@ -39,7 +39,7 @@ impl PostFxPass {
         });
 
         let (bind_group_layout, bind_group) =
-            Self::create_bind_group(device, input_view, &sampler, &post_fx_constants);
+            Self::create_bind_group(device, label, input_view, &sampler, &post_fx_constants);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(format!("{} pipeline layout", label).as_str()),
@@ -91,12 +91,13 @@ impl PostFxPass {
 
     fn create_bind_group(
         device: &wgpu::Device,
+        label: &str,
         input_view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
         post_fx_constants: &PostFxConstantsBuffer,
     ) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
         let (bind_group_layout, bind_group) =
-            BindGroupBuilder::new("fxaa", wgpu::ShaderStages::FRAGMENT)
+            BindGroupBuilder::new(label, wgpu::ShaderStages::FRAGMENT)
                 .texture(
                     0,
                     "Screen texture",
@@ -124,6 +125,7 @@ impl PostFxPass {
     pub fn update_bind_group(&mut self, input_view: &wgpu::TextureView) {
         let (_, bind_group) = Self::create_bind_group(
             &self.device,
+            self.label,
             input_view,
             &self.sampler,
             &self.post_fx_constants,

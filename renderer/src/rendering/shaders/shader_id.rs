@@ -7,20 +7,22 @@ pub enum ShaderId {
     WorldGeoGenerateCommands,
     Sky,
     ChunkBounds,
+    PostFxTonemap,
     PostFxFxaa,
-    PostFxNoise,
+    PostFxDither,
     FullscreenVertex,
 }
 
 impl ShaderId {
-    pub const ALL: [ShaderId; 8] = [
+    pub const ALL: [ShaderId; 9] = [
         ShaderId::WorldGeoDraw,
         ShaderId::WorldGeoReset,
         ShaderId::WorldGeoGenerateCommands,
         ShaderId::Sky,
         ShaderId::ChunkBounds,
+        ShaderId::PostFxTonemap,
         ShaderId::PostFxFxaa,
-        ShaderId::PostFxNoise,
+        ShaderId::PostFxDither,
         ShaderId::FullscreenVertex,
     ];
 
@@ -31,8 +33,9 @@ impl ShaderId {
             ShaderId::WorldGeoGenerateCommands => "package::passes::world_geo_generate_commands",
             ShaderId::Sky => "package::passes::sky",
             ShaderId::ChunkBounds => "package::passes::chunk_bounds",
+            ShaderId::PostFxTonemap => "package::postfx::tonemap",
             ShaderId::PostFxFxaa => "package::postfx::fxaa",
-            ShaderId::PostFxNoise => "package::postfx::noise",
+            ShaderId::PostFxDither => "package::postfx::dither",
             ShaderId::FullscreenVertex => "package::fullscreen_vertex",
         }
     }
@@ -45,8 +48,9 @@ impl ShaderId {
             ShaderId::WorldGeoGenerateCommands => "world_geo_generate_commands",
             ShaderId::Sky => "sky",
             ShaderId::ChunkBounds => "chunk_bounds",
+            ShaderId::PostFxTonemap => "postfx_tonemap",
             ShaderId::PostFxFxaa => "postfx_fxaa",
-            ShaderId::PostFxNoise => "postfx_noise",
+            ShaderId::PostFxDither => "postfx_dither",
             ShaderId::FullscreenVertex => "fullscreen_vertex",
         }
     }

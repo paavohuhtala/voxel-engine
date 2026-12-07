@@ -6,6 +6,7 @@ use crate::rendering::memory::typed_buffer::GpuBuffer;
 #[derive(Copy, Clone, Zeroable, Pod)]
 pub struct PostFxConstants {
     now: f32,
+    frame_index: u32,
 }
 
 pub struct PostFxConstantsBuffer(GpuBuffer<PostFxConstants>);
@@ -20,7 +21,10 @@ impl PostFxConstantsBuffer {
         });
 
         let gpu_buffer = GpuBuffer::from_buffer(queue, buffer);
-        gpu_buffer.write_data(&PostFxConstants { now: 0.0 });
+        gpu_buffer.write_data(&PostFxConstants {
+            now: 0.0,
+            frame_index: 0,
+        });
 
         PostFxConstantsBuffer(gpu_buffer)
     }
@@ -29,8 +33,8 @@ impl PostFxConstantsBuffer {
         self.0.inner()
     }
 
-    pub fn update(&self, now: f32) {
-        let constants = PostFxConstants { now };
+    pub fn update(&self, now: f32, frame_index: u32) {
+        let constants = PostFxConstants { now, frame_index };
         self.0.write_data(&constants);
     }
 }

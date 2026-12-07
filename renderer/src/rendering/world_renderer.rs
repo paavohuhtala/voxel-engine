@@ -45,7 +45,7 @@ use crate::{
         render_camera::{CameraUniform, RenderCamera},
         resolution::Resolution,
         shaders::{ShaderLibrary, ShaderSources},
-        texture::{DepthTexture, Texture},
+        texture::{DepthTexture, SCENE_TEXTURE_FORMAT, Texture},
         texture_manager::TextureManager,
     },
 };
@@ -333,6 +333,7 @@ impl WorldRenderer {
         queue: &wgpu::Queue,
         enabled_features: Arc<EnabledFeatures>,
         size: Resolution,
+        output_format: wgpu::TextureFormat,
         block_database: Arc<BlockDatabase>,
     ) -> Self {
         let _ = RENDER_THREAD.set(std::thread::current().id());
@@ -373,7 +374,7 @@ impl WorldRenderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                format: SCENE_TEXTURE_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
@@ -385,7 +386,7 @@ impl WorldRenderer {
             device,
             queue,
             &shaders,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
+            output_format,
             &scene_texture.view,
             size,
         );

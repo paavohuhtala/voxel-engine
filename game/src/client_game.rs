@@ -218,8 +218,12 @@ impl ClientGame {
 
         // The debug UI isn't used during benchmarks and would add its own cost to every frame.
         if !self.is_benchmark() {
-            let egui_renderer =
-                EguiInstance::new(window.clone(), &renderer.device, &renderer.queue);
+            let egui_renderer = EguiInstance::new(
+                window.clone(),
+                &renderer.device,
+                &renderer.queue,
+                renderer.surface_format(),
+            );
             self.egui = Some(egui_renderer);
         }
 

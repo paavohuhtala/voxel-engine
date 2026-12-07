@@ -42,7 +42,8 @@ fn embedded_wgsl(shader: ShaderId) -> &'static str {
         ShaderId::Sky => include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl")),
         ShaderId::ChunkBounds => include_str!(concat!(env!("OUT_DIR"), "/chunk_bounds.wgsl")),
         ShaderId::PostFxFxaa => include_str!(concat!(env!("OUT_DIR"), "/postfx_fxaa.wgsl")),
-        ShaderId::PostFxNoise => include_str!(concat!(env!("OUT_DIR"), "/postfx_noise.wgsl")),
+        ShaderId::PostFxTonemap => include_str!(concat!(env!("OUT_DIR"), "/postfx_tonemap.wgsl")),
+        ShaderId::PostFxDither => include_str!(concat!(env!("OUT_DIR"), "/postfx_dither.wgsl")),
         ShaderId::FullscreenVertex => {
             include_str!(concat!(env!("OUT_DIR"), "/fullscreen_vertex.wgsl"))
         }

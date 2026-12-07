@@ -12,7 +12,7 @@ use crate::rendering::limits::MAX_GPU_CHUNKS;
 use crate::rendering::{
     memory::typed_buffer::{GpuBuffer, GpuBufferArray},
     shaders::{ShaderLibrary, shader_id::ShaderId},
-    texture::DepthTexture,
+    texture::{DepthTexture, SCENE_TEXTURE_FORMAT},
     texture_manager::TextureManager,
     util::bind_group_builder::BindGroupBuilder,
     world_renderer::{CullingParams, WorldBuffers},
@@ -473,7 +473,7 @@ fn create_draw_pipeline(
             module,
             entry_point: Some(fragment_entry_point),
             targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                format: SCENE_TEXTURE_FORMAT,
                 blend: Some(wgpu::BlendState::REPLACE),
                 write_mask: wgpu::ColorWrites::ALL,
             })],

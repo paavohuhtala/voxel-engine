@@ -2,6 +2,8 @@ use winit::dpi::PhysicalSize;
 
 use crate::rendering::resolution::Resolution;
 
+pub const SCENE_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
 pub struct Texture {
     texture: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,

@@ -157,6 +157,7 @@ impl Renderer {
             &queue,
             enabled_features.clone(),
             size,
+            surface_format,
             block_database.clone(),
         );
 
@@ -201,6 +202,10 @@ impl Renderer {
         } else {
             self.is_surface_configured = false;
         }
+    }
+
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.surface_config.format
     }
 
     pub fn resolution(&self) -> Resolution {
