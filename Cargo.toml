@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["engine", "game", "renderer", "worldgen"]
+# Makes `cargo run` start the game; other commands need `--workspace` to cover every crate
+default-members = ["game"]
 
 [profile.dev]
 opt-level = 1

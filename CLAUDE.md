@@ -14,14 +14,14 @@ Dependency direction is `game → renderer → engine`. `engine` must not depend
 
 ## Commands
 
-Run everything from the workspace root: assets (`assets/defs/blocks.ron`, `assets/fonts`, `assets/textures`) and config files are loaded via paths relative to the CWD.
+Run everything from the workspace root: assets (`assets/defs/blocks.ron`, `assets/fonts`, `assets/textures`) and config files are loaded via paths relative to the CWD. `game` is the only default workspace member, so `cargo run` starts it, and other commands need `--workspace` to cover every crate.
 
 ```sh
-cargo run --bin game                 # run the game (RUST_LOG=info for logs)
-cargo check                          # fast type check
-cargo clippy --all-targets           # lint
+cargo run                            # run the game (RUST_LOG=info for logs)
+cargo check --workspace              # fast type check
+cargo clippy --workspace --all-targets   # lint
 cargo fmt
-cargo test                           # all tests (only `engine` has tests)
+cargo test --workspace               # all tests (`engine` and `worldgen` have tests)
 cargo test -p engine greedy_mesher   # tests matching a filter
 cargo build --profile profiling --features superluminal   # profiling build (profiler-build.ps1)
 ```
