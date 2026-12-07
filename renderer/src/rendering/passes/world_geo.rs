@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use wgpu::wgt::DrawIndexedIndirectArgs;
 use wgpu::{
-    BindGroup, CompareFunction, ComputePipeline, DepthStencilState, PrimitiveState, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderStages, VertexState,
+    BindGroup, CompareFunction, ComputePipeline, DepthStencilState, PipelineLayout, PrimitiveState,
+    RenderPipeline, RenderPipelineDescriptor, ShaderStages, VertexState,
 };
 
 use crate::renderer::EnabledFeatures;
 use crate::rendering::limits::MAX_GPU_CHUNKS;
 use crate::rendering::{
     memory::typed_buffer::{GpuBuffer, GpuBufferArray},
+    shaders::{ShaderLibrary, shader_id::ShaderId},
     texture::DepthTexture,
     texture_manager::TextureManager,
     util::bind_group_builder::BindGroupBuilder,
@@ -24,10 +25,8 @@ pub struct WorldGeometryPass {
     culling_bind_group: BindGroup,
     textures_bind_group: BindGroup,
     reset_culling_bind_group: BindGroup,
-    reset_culling_pipeline: ComputePipeline,
-    culling_pipeline: ComputePipeline,
-    opaque_draw_pipeline: RenderPipeline,
-    alpha_cutout_draw_pipeline: RenderPipeline,
+    pipeline_layouts: WorldGeometryPipelineLayouts,
+    pipelines: WorldGeometryPipelines,
 
     quad_indices: GpuBuffer<[u16; 6]>,
 
@@ -45,6 +44,7 @@ impl WorldGeometryPass {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        shaders: &ShaderLibrary,
         enabled_features: Arc<EnabledFeatures>,
         buffers: &WorldBuffers,
         texture_manager: &TextureManager,
@@ -139,8 +139,6 @@ impl WorldGeometryPass {
                     wgpu::BindingResource::Buffer(alpha_cutout_draw_commands.binding()),
                 )
                 .build(device);
-        let reset_culling_pipeline =
-            create_reset_culling_pipeline(device, &reset_culling_bind_group_layout);
 
         let (culling_bind_group_layout, culling_bind_group) =
             BindGroupBuilder::new("culling", ShaderStages::COMPUTE)
@@ -200,41 +198,32 @@ impl WorldGeometryPass {
                 )
                 .build(device);
 
-        let culling_pipeline = create_draw_command_pipeline(
-            device,
-            &camera_bind_group_layout,
-            &chunks_bind_group_layout,
-            &culling_bind_group_layout,
-        );
-        let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("World geometry pipeline layout"),
-            bind_group_layouts: &[
-                Some(&camera_bind_group_layout),
-                Some(&chunks_bind_group_layout),
-                Some(&textures_bind_group_layout),
-            ],
-            ..Default::default()
-        });
-        let draw_shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("World geometry shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/world_geo_draw.wgsl")).into(),
-            ),
-        });
-        let opaque_draw_pipeline = create_draw_pipeline(
-            device,
-            &draw_pipeline_layout,
-            &draw_shader,
-            "World geometry opaque pipeline",
-            "fs_main",
-        );
-        let alpha_cutout_draw_pipeline = create_draw_pipeline(
-            device,
-            &draw_pipeline_layout,
-            &draw_shader,
-            "World geometry alpha cutout pipeline",
-            "fs_alpha_cutout",
-        );
+        let pipeline_layouts = WorldGeometryPipelineLayouts {
+            reset_culling: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("World geometry clear command buffers pipeline layout"),
+                bind_group_layouts: &[Some(&reset_culling_bind_group_layout)],
+                ..Default::default()
+            }),
+            culling: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("World geometry command generation pipeline layout"),
+                bind_group_layouts: &[
+                    Some(&camera_bind_group_layout),
+                    Some(&chunks_bind_group_layout),
+                    Some(&culling_bind_group_layout),
+                ],
+                ..Default::default()
+            }),
+            draw: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("World geometry pipeline layout"),
+                bind_group_layouts: &[
+                    Some(&camera_bind_group_layout),
+                    Some(&chunks_bind_group_layout),
+                    Some(&textures_bind_group_layout),
+                ],
+                ..Default::default()
+            }),
+        };
+        let pipelines = WorldGeometryPipelines::new(device, &pipeline_layouts, shaders);
 
         let quad_indices = GpuBuffer::from_data(
             device,
@@ -246,11 +235,9 @@ impl WorldGeometryPass {
 
         Self {
             enabled_features,
-            reset_culling_pipeline,
             reset_culling_bind_group,
-            culling_pipeline,
-            opaque_draw_pipeline,
-            alpha_cutout_draw_pipeline,
+            pipeline_layouts,
+            pipelines,
             camera_bind_group,
             chunks_bind_group,
             culling_bind_group,
@@ -267,6 +254,18 @@ impl WorldGeometryPass {
             alpha_cutout_draw_commands,
             alpha_cutout_draw_command_count,
         }
+    }
+
+    pub fn create_pipelines(
+        &self,
+        device: &wgpu::Device,
+        shaders: &ShaderLibrary,
+    ) -> WorldGeometryPipelines {
+        WorldGeometryPipelines::new(device, &self.pipeline_layouts, shaders)
+    }
+
+    pub fn set_pipelines(&mut self, pipelines: WorldGeometryPipelines) {
+        self.pipelines = pipelines;
     }
 
     #[profiling::function]
@@ -287,7 +286,7 @@ impl WorldGeometryPass {
                 label: Some("World geometry culling reset pass"),
                 timestamp_writes: None,
             });
-            re4set_pass.set_pipeline(&self.reset_culling_pipeline);
+            re4set_pass.set_pipeline(&self.pipelines.reset_culling);
             re4set_pass.set_bind_group(0, &self.reset_culling_bind_group, &[]);
             let workgroup_count = self
                 .opaque_draw_commands
@@ -301,7 +300,7 @@ impl WorldGeometryPass {
             label: Some("World geometry culling pass"),
             timestamp_writes: None,
         });
-        compute_pass.set_pipeline(&self.culling_pipeline);
+        compute_pass.set_pipeline(&self.pipelines.culling);
         compute_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         compute_pass.set_bind_group(1, &self.chunks_bind_group, &[]);
         compute_pass.set_bind_group(2, &self.culling_bind_group, &[]);
@@ -341,7 +340,7 @@ impl WorldGeometryPass {
             ..Default::default()
         });
 
-        render_pass.set_pipeline(&self.opaque_draw_pipeline);
+        render_pass.set_pipeline(&self.pipelines.opaque_draw);
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         render_pass.set_bind_group(1, &self.chunks_bind_group, &[]);
         render_pass.set_bind_group(2, &self.textures_bind_group, &[]);
@@ -357,7 +356,7 @@ impl WorldGeometryPass {
             max_draw_count,
         );
 
-        render_pass.set_pipeline(&self.alpha_cutout_draw_pipeline);
+        render_pass.set_pipeline(&self.pipelines.alpha_cutout_draw);
         self.draw_commands(
             &mut render_pass,
             &self.alpha_cutout_draw_commands,
@@ -387,61 +386,67 @@ impl WorldGeometryPass {
     }
 }
 
-fn create_reset_culling_pipeline(
-    device: &wgpu::Device,
-    culling_bind_group_layout: &wgpu::BindGroupLayout,
-) -> ComputePipeline {
-    let source = include_str!(concat!(env!("OUT_DIR"), "/world_geo_reset.wgsl"));
-    let module = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("World geometry clear command buffers shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("World geometry clear command buffers pipeline layout"),
-        bind_group_layouts: &[Some(culling_bind_group_layout)],
-        ..Default::default()
-    });
-
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("World geometry clear command buffers pipeline"),
-        layout: Some(&pipeline_layout),
-        module: &module,
-        entry_point: Some("main"),
-        cache: None,
-        compilation_options: Default::default(),
-    })
+struct WorldGeometryPipelineLayouts {
+    reset_culling: PipelineLayout,
+    culling: PipelineLayout,
+    draw: PipelineLayout,
 }
 
-fn create_draw_command_pipeline(
+pub struct WorldGeometryPipelines {
+    reset_culling: ComputePipeline,
+    culling: ComputePipeline,
+    opaque_draw: RenderPipeline,
+    alpha_cutout_draw: RenderPipeline,
+}
+
+impl WorldGeometryPipelines {
+    fn new(
+        device: &wgpu::Device,
+        layouts: &WorldGeometryPipelineLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Self {
+        let draw_shader = shaders.get(ShaderId::WorldGeoDraw);
+        Self {
+            reset_culling: create_compute_pipeline(
+                device,
+                &layouts.reset_culling,
+                shaders.get(ShaderId::WorldGeoReset),
+                "World geometry clear command buffers pipeline",
+            ),
+            culling: create_compute_pipeline(
+                device,
+                &layouts.culling,
+                shaders.get(ShaderId::WorldGeoGenerateCommands),
+                "World geometry command generation pipeline",
+            ),
+            opaque_draw: create_draw_pipeline(
+                device,
+                &layouts.draw,
+                draw_shader,
+                "World geometry opaque pipeline",
+                "fs_main",
+            ),
+            alpha_cutout_draw: create_draw_pipeline(
+                device,
+                &layouts.draw,
+                draw_shader,
+                "World geometry alpha cutout pipeline",
+                "fs_alpha_cutout",
+            ),
+        }
+    }
+}
+
+fn create_compute_pipeline(
     device: &wgpu::Device,
-    camera_bind_group_layout: &wgpu::BindGroupLayout,
-    chunks_bind_group_layout: &wgpu::BindGroupLayout,
-    culling_bind_group_layout: &wgpu::BindGroupLayout,
+    layout: &PipelineLayout,
+    module: &wgpu::ShaderModule,
+    label: &str,
 ) -> ComputePipeline {
-    let source = include_str!(concat!(
-        env!("OUT_DIR"),
-        "/world_geo_generate_commands.wgsl"
-    ));
-    let module = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("World geometry command generation shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("World geometry command generation pipeline layout"),
-        bind_group_layouts: &[
-            Some(camera_bind_group_layout),
-            Some(chunks_bind_group_layout),
-            Some(culling_bind_group_layout),
-        ],
-        ..Default::default()
-    });
-
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("World geometry command generation pipeline"),
-        layout: Some(&pipeline_layout),
-        module: &module,
+        label: Some(label),
+        layout: Some(layout),
+        module,
         entry_point: Some("main"),
         cache: None,
         compilation_options: Default::default(),
@@ -450,7 +455,7 @@ fn create_draw_command_pipeline(
 
 fn create_draw_pipeline(
     device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
+    layout: &PipelineLayout,
     module: &wgpu::ShaderModule,
     label: &str,
     fragment_entry_point: &str,

@@ -44,6 +44,7 @@ use crate::{
         postfx::PostFxRenderer,
         render_camera::{CameraUniform, RenderCamera},
         resolution::Resolution,
+        shaders::{ShaderLibrary, ShaderSources},
         texture::{DepthTexture, Texture},
         texture_manager::TextureManager,
     },
@@ -337,19 +338,27 @@ impl WorldRenderer {
         let _ = RENDER_THREAD.set(std::thread::current().id());
 
         let render_camera = RenderCamera::new(device, queue, size);
+        let shaders = ShaderLibrary::new(device, &ShaderSources::embedded());
 
         let buffers = WorldBuffers::new(device, queue, render_camera.uniform_buffer.clone());
 
-        let sky_pass = SkyPass::new(device, &render_camera.uniform_buffer);
+        let sky_pass = SkyPass::new(device, &shaders, &render_camera.uniform_buffer);
 
         let mut texture_manager = TextureManager::new(device, queue);
         texture_manager
             .load_all_textures(&block_database.world_textures)
             .expect("Failed to load block materials");
 
-        let world_geo_pass =
-            WorldGeometryPass::new(device, queue, enabled_features, &buffers, &texture_manager);
-        let chunk_bounds_pass = ChunkBoundsPass::new(device, &render_camera.uniform_buffer);
+        let world_geo_pass = WorldGeometryPass::new(
+            device,
+            queue,
+            &shaders,
+            enabled_features,
+            &buffers,
+            &texture_manager,
+        );
+        let chunk_bounds_pass =
+            ChunkBoundsPass::new(device, &shaders, &render_camera.uniform_buffer);
         let buffers = Arc::new(buffers);
 
         let scene_texture = Texture::from_descriptor(
@@ -375,6 +384,7 @@ impl WorldRenderer {
         let post_fx = PostFxRenderer::new(
             device,
             queue,
+            &shaders,
             wgpu::TextureFormat::Bgra8UnormSrgb,
             &scene_texture.view,
             size,
@@ -395,6 +405,29 @@ impl WorldRenderer {
             show_chunk_bounds: false,
             use_mesh_aabb_for_bounds: false,
         }
+    }
+
+    /// Rebuilds every pipeline from `sources`. Keeps the previous pipelines if any of them fail to build.
+    pub fn reload_shaders(&mut self, sources: &ShaderSources) {
+        let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shaders = ShaderLibrary::new(&self.device, sources);
+        let sky_pipeline = self.sky_pass.create_pipeline(&self.device, &shaders);
+        let world_geo_pipelines = self.world_geo_pass.create_pipelines(&self.device, &shaders);
+        let chunk_bounds_pipeline = self
+            .chunk_bounds_pass
+            .create_pipeline(&self.device, &shaders);
+        let post_fx_pipelines = self.post_fx.create_pipelines(&self.device, &shaders);
+
+        if let Some(error) = pollster::block_on(error_scope.pop()) {
+            log::error!("Failed to reload shaders, keeping the previous pipelines: {error}");
+            return;
+        }
+
+        self.sky_pass.set_pipeline(sky_pipeline);
+        self.world_geo_pass.set_pipelines(world_geo_pipelines);
+        self.chunk_bounds_pass.set_pipeline(chunk_bounds_pipeline);
+        self.post_fx.set_pipelines(post_fx_pipelines);
+        log::info!("Shaders reloaded");
     }
 
     pub fn chunk_render_state(&self, pos: ChunkPos) -> Option<&ChunkRenderState> {

@@ -1,25 +1,25 @@
-use wgpu::{
-    LoadOpDontCare, MultisampleState, RenderPassDescriptor, ShaderModuleDescriptor, ShaderStages,
-};
+use wgpu::{LoadOpDontCare, MultisampleState, RenderPassDescriptor, ShaderStages};
 
 use crate::rendering::{
-    common::FULLSCREEN_TRIANGLE_PRIMITIVE_STATE, memory::typed_buffer::GpuBuffer,
-    render_camera::CameraUniform, util::bind_group_builder::BindGroupBuilder,
+    common::FULLSCREEN_TRIANGLE_PRIMITIVE_STATE,
+    memory::typed_buffer::GpuBuffer,
+    render_camera::CameraUniform,
+    shaders::{ShaderLibrary, shader_id::ShaderId},
+    util::bind_group_builder::BindGroupBuilder,
 };
 
 pub struct SkyPass {
+    pipeline_layout: wgpu::PipelineLayout,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
 }
 
 impl SkyPass {
-    pub fn new(device: &wgpu::Device, camera_uniform_buffer: &GpuBuffer<CameraUniform>) -> Self {
-        let source = include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl"));
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Sky shader"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-
+    pub fn new(
+        device: &wgpu::Device,
+        shaders: &ShaderLibrary,
+        camera_uniform_buffer: &GpuBuffer<CameraUniform>,
+    ) -> Self {
         let (bind_group_layout, bind_group) =
             BindGroupBuilder::new("sky", ShaderStages::VERTEX | ShaderStages::FRAGMENT)
                 .uniform(
@@ -37,36 +37,25 @@ impl SkyPass {
             ..Default::default()
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Sky Pass Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Bgra8UnormSrgb,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: FULLSCREEN_TRIANGLE_PRIMITIVE_STATE,
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = create_pipeline(device, &pipeline_layout, shaders);
 
         SkyPass {
+            pipeline_layout,
             pipeline,
             bind_group,
         }
+    }
+
+    pub fn create_pipeline(
+        &self,
+        device: &wgpu::Device,
+        shaders: &ShaderLibrary,
+    ) -> wgpu::RenderPipeline {
+        create_pipeline(device, &self.pipeline_layout, shaders)
+    }
+
+    pub fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
+        self.pipeline = pipeline;
     }
 
     pub fn render(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
@@ -92,4 +81,37 @@ impl SkyPass {
         render_pass.set_bind_group(0, &self.bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shaders: &ShaderLibrary,
+) -> wgpu::RenderPipeline {
+    let module = shaders.get(ShaderId::Sky);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Sky Pass Pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: FULLSCREEN_TRIANGLE_PRIMITIVE_STATE,
+        depth_stencil: None,
+        multisample: MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }

@@ -12,6 +12,8 @@ use engine::{
 use wgpu::{InstanceFlags, RenderPassDescriptor, wgt::CommandEncoderDescriptor};
 use winit::window::Window;
 
+#[cfg(feature = "shader-hot-reload")]
+use crate::rendering::shaders::shader_watcher::ShaderWatcher;
 use crate::{
     renderer_config::RendererConfig,
     rendering::{
@@ -22,6 +24,8 @@ use crate::{
 
 pub struct Renderer {
     _config: ConfigManager<RendererConfig>,
+    #[cfg(feature = "shader-hot-reload")]
+    shader_watcher: Option<ShaderWatcher>,
     surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -156,8 +160,20 @@ impl Renderer {
             block_database.clone(),
         );
 
+        #[cfg(feature = "shader-hot-reload")]
+        let shader_watcher = config
+            .enable_shader_hot_reload
+            .then(|| {
+                ShaderWatcher::new()
+                    .inspect_err(|error| log::warn!("Shader hot reload disabled: {error:#}"))
+                    .ok()
+            })
+            .flatten();
+
         Ok(Renderer {
             _config: config_manager,
+            #[cfg(feature = "shader-hot-reload")]
+            shader_watcher,
             surface,
             device,
             queue,
@@ -213,6 +229,15 @@ impl Renderer {
         >,
     ) -> anyhow::Result<()> {
         self.window.request_redraw();
+
+        #[cfg(feature = "shader-hot-reload")]
+        if let Some(sources) = self
+            .shader_watcher
+            .as_ref()
+            .and_then(ShaderWatcher::take_latest)
+        {
+            self.world_renderer.reload_shaders(&sources);
+        }
 
         if !self.is_surface_configured {
             return Ok(());

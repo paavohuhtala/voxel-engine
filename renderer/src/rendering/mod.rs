@@ -8,6 +8,7 @@ pub mod postfx;
 pub mod postfx_constants;
 pub mod render_camera;
 pub mod resolution;
+pub mod shaders;
 pub mod texture;
 pub mod texture_manager;
 pub mod util;

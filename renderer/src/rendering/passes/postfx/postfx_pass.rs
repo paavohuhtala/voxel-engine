@@ -1,15 +1,18 @@
 use std::sync::Arc;
 
-use wgpu::ShaderModuleDescriptor;
-
 use crate::rendering::{
-    common::{FULLSCREEN_TRIANGLE_PRIMITIVE_STATE, FullscreenVertexShader},
+    common::{FULLSCREEN_TRIANGLE_PRIMITIVE_STATE, fullscreen_vertex_state},
     postfx_constants::PostFxConstantsBuffer,
+    shaders::{ShaderLibrary, shader_id::ShaderId},
     util::bind_group_builder::BindGroupBuilder,
 };
 
 pub struct PostFxPass {
     device: wgpu::Device,
+    label: &'static str,
+    fragment_shader: ShaderId,
+    texture_format: wgpu::TextureFormat,
+    pipeline_layout: wgpu::PipelineLayout,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
@@ -21,16 +24,12 @@ impl PostFxPass {
     pub fn new(
         label: &'static str,
         device: &wgpu::Device,
-        fullscreen_shader: &FullscreenVertexShader,
-        fragment_shader_source: wgpu::ShaderSource,
+        shaders: &ShaderLibrary,
+        fragment_shader: ShaderId,
         texture_format: wgpu::TextureFormat,
         input_view: &wgpu::TextureView,
         post_fx_constants: Arc<PostFxConstantsBuffer>,
     ) -> Self {
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(format!("{} shader", label).as_str()),
-            source: fragment_shader_source,
-        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(format!("{} sampler", label).as_str()),
             mag_filter: wgpu::FilterMode::Linear,
@@ -48,35 +47,46 @@ impl PostFxPass {
             ..Default::default()
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(format!("{} pipeline", label).as_str()),
-            layout: Some(&pipeline_layout),
-            vertex: fullscreen_shader.vertex_state(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: texture_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: FULLSCREEN_TRIANGLE_PRIMITIVE_STATE,
-            cache: None,
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-        });
+        let pipeline = create_pipeline(
+            device,
+            label,
+            &pipeline_layout,
+            shaders,
+            fragment_shader,
+            texture_format,
+        );
 
         PostFxPass {
             device: device.clone(),
+            label,
+            fragment_shader,
+            texture_format,
+            pipeline_layout,
             pipeline,
             bind_group,
             sampler,
             pass_label: format!("{} pass", label),
             post_fx_constants,
         }
+    }
+
+    pub fn create_pipeline(
+        &self,
+        device: &wgpu::Device,
+        shaders: &ShaderLibrary,
+    ) -> wgpu::RenderPipeline {
+        create_pipeline(
+            device,
+            self.label,
+            &self.pipeline_layout,
+            shaders,
+            self.fragment_shader,
+            self.texture_format,
+        )
+    }
+
+    pub fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
+        self.pipeline = pipeline;
     }
 
     fn create_bind_group(
@@ -141,4 +151,34 @@ impl PostFxPass {
         render_pass.set_bind_group(0, &self.bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shaders: &ShaderLibrary,
+    fragment_shader: ShaderId,
+    texture_format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(format!("{} pipeline", label).as_str()),
+        layout: Some(layout),
+        vertex: fullscreen_vertex_state(shaders),
+        fragment: Some(wgpu::FragmentState {
+            module: shaders.get(fragment_shader),
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: texture_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: FULLSCREEN_TRIANGLE_PRIMITIVE_STATE,
+        cache: None,
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+    })
 }

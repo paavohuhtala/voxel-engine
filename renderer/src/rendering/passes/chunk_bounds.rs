@@ -2,11 +2,14 @@ use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec3};
 use wgpu::{
     CompareFunction, DepthStencilState, MultisampleState, PrimitiveState, RenderPipeline,
-    ShaderModuleDescriptor, ShaderStages,
+    ShaderStages,
 };
 
 use crate::rendering::{
-    memory::typed_buffer::GpuBuffer, render_camera::CameraUniform, texture::DepthTexture,
+    memory::typed_buffer::GpuBuffer,
+    render_camera::CameraUniform,
+    shaders::{ShaderLibrary, shader_id::ShaderId},
+    texture::DepthTexture,
     util::bind_group_builder::BindGroupBuilder,
 };
 
@@ -107,6 +110,7 @@ pub fn generate_aabb_wireframe_vertices(
 }
 
 pub struct ChunkBoundsPass {
+    pipeline_layout: wgpu::PipelineLayout,
     pipeline: RenderPipeline,
     bind_group: wgpu::BindGroup,
     vertex_buffer: wgpu::Buffer,
@@ -120,13 +124,11 @@ impl ChunkBoundsPass {
     /// Vertices per chunk (24 = 12 edges * 2 vertices per line)
     const VERTICES_PER_CHUNK: usize = 24;
 
-    pub fn new(device: &wgpu::Device, camera_uniform_buffer: &GpuBuffer<CameraUniform>) -> Self {
-        let source = include_str!(concat!(env!("OUT_DIR"), "/chunk_bounds.wgsl"));
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Chunk bounds shader"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-
+    pub fn new(
+        device: &wgpu::Device,
+        shaders: &ShaderLibrary,
+        camera_uniform_buffer: &GpuBuffer<CameraUniform>,
+    ) -> Self {
         let (bind_group_layout, bind_group) =
             BindGroupBuilder::new("chunk_bounds", ShaderStages::VERTEX)
                 .uniform(
@@ -144,64 +146,7 @@ impl ChunkBoundsPass {
             ..Default::default()
         });
 
-        let vertex_buffer_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ChunkBoundsVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                // position: vec3<f32>
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x3,
-                },
-                // chunk_position: vec3<i32>
-                wgpu::VertexAttribute {
-                    offset: std::mem::size_of::<Vec3>() as wgpu::BufferAddress,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Sint32x3,
-                },
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Chunk Bounds Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_buffer_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Bgra8UnormSrgb,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: DepthTexture::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = create_pipeline(device, &pipeline_layout, shaders);
 
         // Create vertex buffer with capacity for max chunks
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -214,12 +159,25 @@ impl ChunkBoundsPass {
         });
 
         ChunkBoundsPass {
+            pipeline_layout,
             pipeline,
             bind_group,
             vertex_buffer,
             vertex_count: 0,
             max_chunks: Self::MAX_CHUNKS,
         }
+    }
+
+    pub fn create_pipeline(
+        &self,
+        device: &wgpu::Device,
+        shaders: &ShaderLibrary,
+    ) -> RenderPipeline {
+        create_pipeline(device, &self.pipeline_layout, shaders)
+    }
+
+    pub fn set_pipeline(&mut self, pipeline: RenderPipeline) {
+        self.pipeline = pipeline;
     }
 
     pub fn max_chunks(&self) -> usize {
@@ -304,4 +262,70 @@ impl ChunkBoundsPass {
         render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         render_pass.draw(0..self.vertex_count, 0..1);
     }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shaders: &ShaderLibrary,
+) -> RenderPipeline {
+    let module = shaders.get(ShaderId::ChunkBounds);
+    let vertex_buffer_layout = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<ChunkBoundsVertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &[
+            // position: vec3<f32>
+            wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Float32x3,
+            },
+            // chunk_position: vec3<i32>
+            wgpu::VertexAttribute {
+                offset: std::mem::size_of::<Vec3>() as wgpu::BufferAddress,
+                shader_location: 1,
+                format: wgpu::VertexFormat::Sint32x3,
+            },
+        ],
+    };
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Chunk Bounds Pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(vertex_buffer_layout)],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(DepthStencilState {
+            format: DepthTexture::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }

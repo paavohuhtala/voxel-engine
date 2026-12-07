@@ -71,7 +71,9 @@ GPU-driven world rendering in `world_geo.rs`: a compute reset pass, a compute pa
 
 ### Shaders
 
-Shaders are WESL in `renderer/assets/shaders/` and are compiled to WGSL at build time by `renderer/build.rs`, then embedded with `include_str!(concat!(env!("OUT_DIR"), "/<name>.wgsl"))`. A new shader entry point must be registered in `build.rs`. There is no shader hot reloading.
+Shaders are WESL in `renderer/assets/shaders/`. Every top-level shader is a `ShaderId` variant in `renderer/src/rendering/shaders/shader_id.rs`, a file that `renderer/build.rs` also `include!`s. `build.rs` compiles them to WGSL in `OUT_DIR`, which is embedded in the binary and used at startup. Passes get their shader modules from `ShaderLibrary` and build pipelines in a `create_pipeline(s)` method, so they can be rebuilt.
+
+Shader hot reloading (the `shader-hot-reload` feature, on by default, and `enable_shader_hot_reload` in `renderer.ron`): `ShaderWatcher` watches the shader directory, recompiles every shader with `wesl` on a background thread and validates the result with naga. `WorldRenderer::reload_shaders` then rebuilds every pipeline inside a wgpu error scope, and keeps the old pipelines if anything fails. A new pipeline must be added to `reload_shaders`, or it won't be reloaded.
 
 ### Game loop and frame flow
 

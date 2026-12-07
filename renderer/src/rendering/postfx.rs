@@ -3,12 +3,17 @@ use std::sync::Arc;
 use engine::game_loop::GameLoopTime;
 
 use crate::rendering::{
-    common::FullscreenVertexShader,
     passes::postfx::{fxaa::FXAAPass, noise::NoisePass},
     postfx_constants::PostFxConstantsBuffer,
     resolution::Resolution,
+    shaders::ShaderLibrary,
     texture::Texture,
 };
+
+pub struct PostFxPipelines {
+    fxaa: wgpu::RenderPipeline,
+    noise: wgpu::RenderPipeline,
+}
 
 pub struct PostFxRenderer {
     device: wgpu::Device,
@@ -22,14 +27,13 @@ impl PostFxRenderer {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        shaders: &ShaderLibrary,
         texture_format: wgpu::TextureFormat,
         input_view: &wgpu::TextureView,
         size: Resolution,
     ) -> Self {
         let constants_buffer = PostFxConstantsBuffer::new(device, queue);
         let constants_buffer = Arc::new(constants_buffer);
-
-        let fullscreen_vertex_shader = FullscreenVertexShader::new(device);
 
         let intermediate_texture = Texture::from_descriptor(
             device,
@@ -53,14 +57,14 @@ impl PostFxRenderer {
 
         let fxaa_pass = FXAAPass::new(
             device,
-            &fullscreen_vertex_shader,
+            shaders,
             texture_format,
             input_view,
             constants_buffer.clone(),
         );
         let noise_pass = NoisePass::new(
             device,
-            &fullscreen_vertex_shader,
+            shaders,
             texture_format,
             &intermediate_texture.view,
             constants_buffer.clone(),
@@ -73,6 +77,22 @@ impl PostFxRenderer {
             intermediate_texture,
             constants_buffer,
         }
+    }
+
+    pub fn create_pipelines(
+        &self,
+        device: &wgpu::Device,
+        shaders: &ShaderLibrary,
+    ) -> PostFxPipelines {
+        PostFxPipelines {
+            fxaa: self.fxaa_pass.create_pipeline(device, shaders),
+            noise: self.noise_pass.create_pipeline(device, shaders),
+        }
+    }
+
+    pub fn set_pipelines(&mut self, pipelines: PostFxPipelines) {
+        self.fxaa_pass.set_pipeline(pipelines.fxaa);
+        self.noise_pass.set_pipeline(pipelines.noise);
     }
 
     pub fn update(&mut self, time: &GameLoopTime) {
