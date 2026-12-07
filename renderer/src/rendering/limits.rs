@@ -1,10 +1,13 @@
 use engine::{
-    limits::LOAD_DISTANCE, mesh_generation::chunk_mesh::PackedVoxelFace, voxels::chunk::CHUNK_SIZE,
+    limits::{LOAD_DISTANCE, VERTICAL_LOAD_DISTANCE},
+    mesh_generation::chunk_mesh::PackedVoxelFace,
+    voxels::chunk::CHUNK_SIZE,
 };
 
 // Given current view distance settings, this is the number of chunks needed to be stored in GPU memory
 // to guarantee that all visible chunks can be rendered.
-const REQUIRED_GPU_CHUNKS: u64 = (2 * LOAD_DISTANCE + 1).pow(3) as u64;
+const REQUIRED_GPU_CHUNKS: u64 =
+    ((2 * LOAD_DISTANCE + 1).pow(2) * (2 * VERTICAL_LOAD_DISTANCE + 1)) as u64;
 
 // However, since we are streaming chunks in and out, we need some extra headroom to avoid stalls
 pub const MAX_GPU_CHUNKS: u64 = (REQUIRED_GPU_CHUNKS as f32 * 1.25) as u64;

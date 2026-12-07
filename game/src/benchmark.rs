@@ -18,7 +18,7 @@ use std::{
 
 use engine::{
     camera::Camera,
-    limits::VIEW_DISTANCE,
+    limits::{VERTICAL_VIEW_DISTANCE, VIEW_DISTANCE},
     math::aabb::AABB,
     voxels::{
         chunk::{CHUNK_SIZE, ChunkState},
@@ -921,7 +921,7 @@ impl VisibilitySampler {
         let mut sample = VisibilitySample::default();
 
         for x in -VIEW_DISTANCE..=VIEW_DISTANCE {
-            for y in -VIEW_DISTANCE..=VIEW_DISTANCE {
+            for y in -VERTICAL_VIEW_DISTANCE..=VERTICAL_VIEW_DISTANCE {
                 for z in -VIEW_DISTANCE..=VIEW_DISTANCE {
                     let offset = IVec3::new(x, y, z);
                     let pos = ChunkPos(center.0 + offset);

@@ -50,10 +50,10 @@ A chunk is only meshed once all 6 neighbors are generated, tracked by an atomic 
 
 Threads:
 - **Coordinator** (`ChunkLoader::run`) — receives worker events and enqueues meshing jobs.
-- **Camera worker** — on camera movement, enqueues generation for newly in-range chunks and unloads those beyond `UNLOAD_DISTANCE`; handles large teleports with a `WorldReset`.
+- **Camera worker** — when the camera enters a new chunk, enqueues generation for chunks that entered the load box and unloads those that left the (larger) unload box, using `ChunkBox::for_each_not_in`; a jump with no overlap is a `WorldReset`.
 - **Worker pool** (logical cores minus 4) — pulls jobs from the shared `LoaderJobQueue`, prioritized by Chebyshev distance to the camera and job type; generates voxels via `WorldGenerator`, meshes via `GreedyMesher`, and uploads meshes through the render context.
 
-Distances live in `engine/src/limits.rs` (`VIEW_DISTANCE`, `LOAD_DISTANCE`, `UNLOAD_DISTANCE`); renderer GPU capacity (`renderer/src/rendering/limits.rs`) is derived from them.
+Distances live in `engine/src/limits.rs`: horizontal `VIEW_DISTANCE`, `LOAD_DISTANCE`, `UNLOAD_DISTANCE` and much smaller `VERTICAL_*` counterparts, so loaded regions are boxes around the camera chunk; renderer GPU capacity (`renderer/src/rendering/limits.rs`) is derived from them.
 
 ### Engine ↔ renderer boundary
 

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     sync::{Arc, RwLock},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -7,12 +6,11 @@ use std::{
 
 use crossbeam::atomic::AtomicCell;
 use crossbeam_channel::{Receiver, Sender, select};
-use glam::IVec3;
 
 use crate::{
     assets::blocks::BlockDatabaseSlim,
     camera::Camera,
-    limits::{LOAD_DISTANCE, UNLOAD_DISTANCE},
+    limits::{LOAD_DISTANCE, UNLOAD_DISTANCE, VERTICAL_LOAD_DISTANCE, VERTICAL_UNLOAD_DISTANCE},
     loader_job_queue::{JobPriority, JobType, LoaderJobQueue, QueuedJob, Viewpoint},
     mesh_generation::{
         chunk_mesh_generator_input::{
@@ -20,11 +18,11 @@ use crate::{
         },
         greedy_mesher::GreedyMesher,
     },
-    visibility::generate_desired_chunk_offsets,
     voxels::{
         chunk::{
             Chunk, ChunkData, ChunkHandle, ChunkState, IChunkRenderContext, IChunkRenderState,
         },
+        chunk_box::ChunkBox,
         coord::ChunkPos,
         face::Face,
     },
@@ -80,7 +78,6 @@ pub trait WorldAccess: Send + Sync {
     /// Unloads and removes the given chunk positions from the world map.
     /// Returns the positions of the chunks that were actually removed.
     fn unload_chunks(&self, positions: &[ChunkPos]) -> Vec<ChunkPos>;
-    fn unload_chunks_outside_distance(&self, center: ChunkPos, distance: u32) -> Vec<ChunkPos>;
     /// Unloads all chunks and clears the world map. Intended for large teleports.
     fn clear_all_chunks(&self);
 }
@@ -207,39 +204,6 @@ impl WorldAccess for WorldChunks {
     }
 
     #[profiling::function]
-    fn unload_chunks_outside_distance(&self, center: ChunkPos, distance: u32) -> Vec<ChunkPos> {
-        let mut removed = Vec::new();
-
-        self.retain(|pos, chunk| {
-            let dist = pos.0.chebyshev_distance(center.0);
-            let should_keep = dist <= distance;
-            if !should_keep {
-                chunk.unload();
-                removed.push(*pos);
-            }
-            should_keep
-        });
-
-        if removed.is_empty() {
-            return Vec::new();
-        }
-
-        // Update neighbor states of remaining chunks
-        for removed_pos in &removed {
-            for face in Face::all().iter().copied() {
-                let neighbor_pos = removed_pos.get_neighbor(face);
-                if let Some(neighbor) = self.get(&neighbor_pos) {
-                    neighbor
-                        .neighbor_state
-                        .clear_neighbor_ready(face.opposite());
-                }
-            }
-        }
-
-        removed
-    }
-
-    #[profiling::function]
     fn clear_all_chunks(&self) {
         // Mark all chunks as unloaded first so any outstanding handles quickly stop doing work.
         for entry in self.iter() {
@@ -315,17 +279,12 @@ impl ChunkLoader {
                         world_access,
                         world_generator,
                         camera_moved_receiver,
-                        desired_generation_offsets: generate_desired_chunk_offsets(),
                         job_queue,
                         camera,
                         viewpoint,
 
-                        previous_chunk_pos: ChunkPos::new(0, 0, 0),
-                        pending_chunk_pos: None,
-                        pending_chunk_pos_since: Instant::now(),
-
-                        boundary_slab_scratch: HashSet::new(),
-                        boundary_slab_batch: Vec::new(),
+                        previous_chunk_pos: None,
+                        unload_batch: Vec::new(),
                         generation_job_batch: Vec::new(),
                     };
 
@@ -351,17 +310,12 @@ struct ChunkLoaderCameraWorker<T: IChunkRenderState> {
     world_access: Arc<dyn WorldAccess>,
     world_generator: Arc<dyn WorldGenerator>,
     camera_moved_receiver: Receiver<()>,
-    desired_generation_offsets: Vec<IVec3>,
     job_queue: Arc<LoaderJobQueue>,
     camera: Arc<RwLock<Camera>>,
     viewpoint: Arc<SharedViewpoint>,
 
-    previous_chunk_pos: ChunkPos,
-    pending_chunk_pos: Option<ChunkPos>,
-    pending_chunk_pos_since: Instant,
-
-    boundary_slab_scratch: HashSet<ChunkPos>,
-    boundary_slab_batch: Vec<ChunkPos>,
+    previous_chunk_pos: Option<ChunkPos>,
+    unload_batch: Vec<ChunkPos>,
     generation_job_batch: Vec<(ChunkLoaderJob, JobPriority)>,
 }
 
@@ -399,56 +353,30 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
         }
     }
 
-    fn for_each_boundary_slab_position(
+    fn enqueue_generation(
         &mut self,
-        center: IVec3,
-        delta: IVec3,
-        radius: i32,
-        direction_multiplier: i32,
-        mut f: impl FnMut(&mut Self, ChunkPos),
+        chunk_pos: ChunkPos,
+        viewpoint: &Viewpoint,
+        total_enqueued: &mut usize,
+        batches: &mut usize,
     ) {
-        debug_assert!(direction_multiplier == 1 || direction_multiplier == -1);
-
-        let span = (2 * radius + 1) as usize;
-        let mut positions = std::mem::take(&mut self.boundary_slab_scratch);
-        positions.clear();
-        positions.reserve(span * span * 3);
-
-        if delta.x != 0 {
-            let x_plane = center.x + direction_multiplier * radius * delta.x.signum();
-            for y in -radius..=radius {
-                for z in -radius..=radius {
-                    positions.insert(ChunkPos::new(x_plane, center.y + y, center.z + z));
-                }
-            }
+        if self.world_access.exists(chunk_pos) {
+            return;
         }
 
-        if delta.y != 0 {
-            let y_plane = center.y + direction_multiplier * radius * delta.y.signum();
-            for x in -radius..=radius {
-                for z in -radius..=radius {
-                    positions.insert(ChunkPos::new(center.x + x, y_plane, center.z + z));
-                }
-            }
-        }
+        let chunk = self.world_access.insert_initial_chunk(chunk_pos);
+        chunk.set_state(ChunkState::InGenerationQueue);
+        let priority = viewpoint.priority(chunk_pos, JobType::Generation);
+        self.generation_job_batch
+            .push((ChunkLoaderJob::GenerateChunk(chunk), priority));
 
-        if delta.z != 0 {
-            let z_plane = center.z + direction_multiplier * radius * delta.z.signum();
-            for x in -radius..=radius {
-                for y in -radius..=radius {
-                    positions.insert(ChunkPos::new(center.x + x, center.y + y, z_plane));
-                }
-            }
+        if self.generation_job_batch.len() >= Self::MAX_GENERATION_JOB_BATCH {
+            self.flush_generation_jobs(total_enqueued, batches);
         }
-
-        for pos in positions.drain() {
-            f(self, pos);
-        }
-
-        self.boundary_slab_scratch = positions;
     }
 
-    // When the camera moves (and on startup), we need to potentially load/unload chunks
+    /// Loads the chunks that entered the load box and unloads those that left the unload box.
+    /// The unload box is larger, so a camera moving back and forth across a chunk boundary doesn't thrash.
     #[profiling::function]
     fn on_camera_moved(&mut self) {
         let (viewpoint, current_chunk_pos) = {
@@ -457,125 +385,55 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
         };
         self.viewpoint.store(viewpoint);
 
-        // Apply debounce to avoid rapid chunk loading/unloading when the camera is near chunk boundaries
-        const CHUNK_POS_DEBOUNCE: Duration = Duration::from_millis(16);
-        if current_chunk_pos != self.previous_chunk_pos {
-            match self.pending_chunk_pos {
-                Some(pending) if pending == current_chunk_pos => {
-                    if self.pending_chunk_pos_since.elapsed() < CHUNK_POS_DEBOUNCE {
-                        return;
-                    }
-                }
-                _ => {
-                    self.pending_chunk_pos = Some(current_chunk_pos);
-                    self.pending_chunk_pos_since = Instant::now();
-                    return;
-                }
-            }
-        }
-
-        // Either stable, or the debounce period elapsed
-        self.pending_chunk_pos = None;
-
-        // Camera moved but chunk didn't change, nothing to do
-        if current_chunk_pos == self.previous_chunk_pos {
+        if self.previous_chunk_pos == Some(current_chunk_pos) {
             return;
         }
+        let previous_chunk_pos = self.previous_chunk_pos.replace(current_chunk_pos);
 
-        let previous_chunk_pos = self.previous_chunk_pos;
-        let delta = current_chunk_pos.0 - previous_chunk_pos.0;
-        let small_step = delta.x.abs() <= 1 && delta.y.abs() <= 1 && delta.z.abs() <= 1;
-        let jump_distance = delta.abs().max_element();
-        // If the camera moved more than twice the unload distance, the kept regions don't overlap.
-        // In that case it's faster to clear everything and rebuild.
-        let no_overlap_teleport = !small_step && jump_distance > 2 * UNLOAD_DISTANCE;
-
-        self.previous_chunk_pos = current_chunk_pos;
-
-        // Unload chunks that are now out of range.
-        if no_overlap_teleport {
-            let removed_jobs = self.job_queue.clear();
-            self.world_access.clear_all_chunks();
-
-            log::info!(
-                "Large teleport detected ({}) chunks: cleared world and {} queued jobs",
-                jump_distance,
-                removed_jobs
-            );
-
-            self.event_sender
-                .send(ChunkLoaderEvent::WorldReset)
-                .unwrap();
-        } else {
-            let unloaded = if small_step {
-                self.boundary_slab_batch.clear();
-                self.for_each_boundary_slab_position(
-                    previous_chunk_pos.0,
-                    delta,
-                    UNLOAD_DISTANCE,
-                    -1,
-                    |this, pos| this.boundary_slab_batch.push(pos),
+        let current_load_box = load_box(current_chunk_pos);
+        let current_unload_box = unload_box(current_chunk_pos);
+        let previous_load_box = match previous_chunk_pos {
+            Some(previous) if current_unload_box.intersects(&unload_box(previous)) => {
+                self.unload_batch.clear();
+                unload_box(previous)
+                    .for_each_not_in(&current_unload_box, |pos| self.unload_batch.push(pos));
+                let unloaded = self.world_access.unload_chunks(&self.unload_batch);
+                self.event_sender
+                    .send(ChunkLoaderEvent::ChunksUnloaded(unloaded))
+                    .unwrap();
+                Some(load_box(previous))
+            }
+            Some(previous) => {
+                let removed_jobs = self.job_queue.clear();
+                self.world_access.clear_all_chunks();
+                log::info!(
+                    "Large teleport detected ({} chunks): cleared world and {} queued jobs",
+                    (current_chunk_pos.0 - previous.0).abs().max_element(),
+                    removed_jobs
                 );
-                self.world_access.unload_chunks(&self.boundary_slab_batch)
-            } else {
-                // Fallback for large jumps/teleports: scan the whole map.
-                self.world_access
-                    .unload_chunks_outside_distance(current_chunk_pos, UNLOAD_DISTANCE as u32)
-            };
-
-            self.event_sender
-                .send(ChunkLoaderEvent::ChunksUnloaded(unloaded))
-                .unwrap();
-        }
+                self.event_sender
+                    .send(ChunkLoaderEvent::WorldReset)
+                    .unwrap();
+                None
+            }
+            None => None,
+        };
 
         self.world_generator
             .retain_near(current_chunk_pos, UNLOAD_DISTANCE as u32);
 
-        // Enqueue new chunks for generation
         self.generation_job_batch.clear();
         let mut total_enqueued = 0usize;
         let mut batches = 0usize;
-
-        if small_step {
-            self.for_each_boundary_slab_position(
-                current_chunk_pos.0,
-                delta,
-                LOAD_DISTANCE,
-                1,
-                |this, chunk_pos| {
-                    if !this.world_access.exists(chunk_pos) {
-                        let priority = viewpoint.priority(chunk_pos, JobType::Generation);
-                        let chunk = this.world_access.insert_initial_chunk(chunk_pos);
-                        chunk.set_state(ChunkState::InGenerationQueue);
-                        this.generation_job_batch
-                            .push((ChunkLoaderJob::GenerateChunk(chunk), priority));
-
-                        if this.generation_job_batch.len() >= Self::MAX_GENERATION_JOB_BATCH {
-                            this.flush_generation_jobs(&mut total_enqueued, &mut batches);
-                        }
-                    }
-                },
-            );
-        } else {
-            // Fallback for large jumps/teleports: scan the whole cube.
-            let offsets_len = self.desired_generation_offsets.len();
-            for i in 0..offsets_len {
-                let offset = self.desired_generation_offsets[i];
-                let chunk_pos = current_chunk_pos + ChunkPos(offset);
-                if !self.world_access.exists(chunk_pos) {
-                    let chunk = self.world_access.insert_initial_chunk(chunk_pos);
-                    chunk.set_state(ChunkState::InGenerationQueue);
-                    let priority = viewpoint.priority(chunk_pos, JobType::Generation);
-                    self.generation_job_batch
-                        .push((ChunkLoaderJob::GenerateChunk(chunk), priority));
-
-                    if self.generation_job_batch.len() >= Self::MAX_GENERATION_JOB_BATCH {
-                        self.flush_generation_jobs(&mut total_enqueued, &mut batches);
-                    }
-                }
+        let mut enqueue = |this: &mut Self, pos| {
+            this.enqueue_generation(pos, &viewpoint, &mut total_enqueued, &mut batches)
+        };
+        match previous_load_box {
+            Some(previous_load_box) => {
+                current_load_box.for_each_not_in(&previous_load_box, |pos| enqueue(self, pos))
             }
+            None => current_load_box.for_each(|pos| enqueue(self, pos)),
         }
-
         self.flush_generation_jobs(&mut total_enqueued, &mut batches);
 
         if total_enqueued > 0 {
@@ -586,6 +444,14 @@ impl<T: IChunkRenderState> ChunkLoaderCameraWorker<T> {
             );
         }
     }
+}
+
+fn load_box(center: ChunkPos) -> ChunkBox {
+    ChunkBox::around(center, LOAD_DISTANCE, VERTICAL_LOAD_DISTANCE)
+}
+
+fn unload_box(center: ChunkPos) -> ChunkBox {
+    ChunkBox::around(center, UNLOAD_DISTANCE, VERTICAL_UNLOAD_DISTANCE)
 }
 
 struct ChunkLoaderWorkerPool;
