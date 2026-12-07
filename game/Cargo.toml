@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 engine = { path = "../engine" }
 renderer = { path = "../renderer" }
+worldgen = { path = "../worldgen" }
 anyhow = "1"
 winit = "0.30.13"
 log = "0.4.29"

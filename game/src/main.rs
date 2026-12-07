@@ -30,12 +30,18 @@ fn main() -> anyhow::Result<()> {
     //let world = generate_torture_test_world();
     let context = init_engine()?;
     let client_config = ClientConfig::create_manager()?;
+    // The benchmark keeps the noise world so results stay comparable with earlier runs.
+    let is_benchmark = benchmark_options.is_some();
     let mut app = Application::new(
         context,
         client_config,
         benchmark_options,
-        Box::new(|block_database, render_context| {
-            generate_noise_world(block_database, render_context)
+        Box::new(move |block_database, render_context| {
+            if is_benchmark {
+                generate_noise_world(block_database, render_context)
+            } else {
+                worldgen::generate_valley_world(block_database, render_context)
+            }
         }),
     );
 

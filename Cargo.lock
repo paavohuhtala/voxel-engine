@@ -1072,6 +1072,7 @@ dependencies = [
  "serde",
  "serde_json",
  "winit",
+ "worldgen",
 ]
 
 [[package]]
@@ -4541,6 +4542,22 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+]
+
+[[package]]
+name = "worldgen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "engine",
+ "glam 0.33.12",
+ "image",
+ "libm",
+ "log",
+ "noise",
+ "pretty_env_logger",
+ "profiling",
+ "rayon",
 ]
 
 [[package]]
